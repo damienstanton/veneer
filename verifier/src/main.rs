@@ -1,7 +1,9 @@
 //! CLI dispatch: thin wrappers over the intent/laws/state modules.
 //! Exit codes: 0 clean (warnings allowed) · 1 error findings · 2 usage error.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use veneer::cli_project;
+use veneer::home::Layout;
 use veneer::intent::{parse_intent, execute, Outcome};
 use veneer::laws::{clean_hash, findings_json_compact, load_config, run_checks, Finding, Severity};
 use veneer::state::{load, record_clean_check, set_phase, Phase};
@@ -9,37 +11,12 @@ use veneer::state::{load, record_clean_check, set_phase, Phase};
 const USAGE: &str = "\
 veneer — minimal CTT-grounded agentic harness
 USAGE:
-  veneer init [--link <skill-src-dir>]
   veneer check [--compact] [--diff <patch-file>] [--intent <intent.json>] [paths...]
   veneer oxidize [--compact] [--file <shadow.rs>]   # type-check a Rust shadow (reads stdin if no --file)
   veneer graph build [--compact] | query [--compact] <path>
   veneer state get [--json] | set <phase> [--ref k=v ...] | reset
   veneer usage [--compact] [--latest] [transcripts...] | --cycles | --hook
   veneer mcp
-coordination (veneer net):
-";
-
-// Embedded skill (kept in sync by include_str! — a build error if files move).
-const SKILL_FILES: &[(&str, &str)] = &[
-    ("SKILL.md", include_str!("../../skill/veneer/SKILL.md")),
-];
-
-const DEFAULT_CONFIG: &str = "\
-# veneer configuration — see spec/veneer.md
-loc_soft = 500
-loc_hard = 1000
-
-# Exclude file types and directories from the LoC budget check:
-# loc_exclude = [\".json\", \".yaml\", \"docs/\"]
-
-# Declare sealed modules:
-# [[modules]]
-# path = \"src/core\"
-# public = [\"api.rs\"]
-
-# Agent context budget for `veneer usage` (tokens; a warning, never a gate):
-# [usage]
-# budget_tokens = 150000
 ";
 
 fn emit(findings: &[Finding]) -> i32 {
@@ -64,57 +41,7 @@ fn emit_compact(findings: &[Finding]) -> i32 {
 }
 
 
-fn cmd_init(root: &Path, link: Option<&str>) -> i32 {
-    let cfg_path = root.join(".veneer/config.toml");
-    if !cfg_path.exists() {
-        if std::fs::create_dir_all(root.join(".veneer")).is_err()
-            || std::fs::write(&cfg_path, DEFAULT_CONFIG).is_err()
-        {
-            eprintln!("error: cannot create .veneer/");
-            return 2;
-        }
-    }
-    for host in [".claude/skills/veneer", ".agents/skills/veneer"] {
-        let dest = root.join(host);
-        if let Some(src) = link {
-            let Ok(src_abs) = std::fs::canonicalize(src) else {
-                eprintln!("error: --link source not found: {src}");
-                return 2;
-            };
-            let _ = std::fs::create_dir_all(dest.parent().unwrap());
-            if !dest.exists() {
-                #[cfg(unix)]
-                if std::os::unix::fs::symlink(&src_abs, &dest).is_err() {
-                    eprintln!("error: cannot symlink {host}");
-                    return 2;
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = &src_abs;
-                    eprintln!("error: --link requires a unix platform (symlinks); run `veneer init` without --link");
-                    return 2;
-                }
-            }
-        } else {
-            for (rel_path, contents) in SKILL_FILES {
-                let p = dest.join(rel_path);
-                let _ = std::fs::create_dir_all(p.parent().unwrap());
-                let already_written = std::fs::read_to_string(&p)
-                    .map(|existing| existing == *contents)
-                    .unwrap_or(false);
-                if !already_written && std::fs::write(&p, contents).is_err()
-                {
-                    eprintln!("error: cannot write {}", p.display());
-                    return 2;
-                }
-            }
-        }
-    }
-    eprintln!("veneer initialized (config: .veneer/config.toml, skill: .claude + .agents)");
-    0
-}
-
-fn cmd_check(root: &Path, args: &[String]) -> i32 {
+fn cmd_check(at: &Layout, args: &[String]) -> i32 {
     let mut diff: Option<String> = None;
     let mut intent: Option<String> = None;
     let mut compact = false;
@@ -150,29 +77,29 @@ fn cmd_check(root: &Path, args: &[String]) -> i32 {
         }
     }
     let emit_findings = |fs: &[Finding]| if compact { emit_compact(fs) } else { emit(fs) };
-    let cfg = match load_config(root) {
+    let cfg = match load_config(at) {
         Ok(c) => c,
         Err(f) => return emit_findings(&[f]),
     };
     if let Some(contents) = intent {
-        return cmd_intent(root, &contents, &cfg);
+        return cmd_intent(at, &contents, &cfg);
     }
     // Clean-tree short-circuit: same config bytes + same tree ⇒ the
     // deterministic verdict is already recorded; skip the law checks.
     // Note: a warning-only run records too (warnings are shippable), so a
     // re-check of an unchanged tree returns [] — warning dedup by design.
     if diff.is_none() && paths.is_empty() {
-        if let Ok(s) = load(root) {
-            if s.last_clean_check == Some(clean_hash(root)) {
+        if let Ok(s) = load(at) {
+            if s.last_clean_check == Some(clean_hash(at)) {
                 return emit_findings(&[]);
             }
         }
     }
-    let findings = run_checks(root, &paths, diff.as_deref(), &cfg);
+    let findings = run_checks(&at.root, &paths, diff.as_deref(), &cfg);
     let code = emit_findings(&findings);
     if code == 0 && diff.is_none() && paths.is_empty() {
         // A clean full check records the clean_hash for the ship gate.
-        if let Err(f) = record_clean_check(root, clean_hash(root)) {
+        if let Err(f) = record_clean_check(at, clean_hash(at)) {
             eprintln!("error [protocol] {}: {}", f.location.path, f.message);
             return 1;
         }
@@ -181,12 +108,12 @@ fn cmd_check(root: &Path, args: &[String]) -> i32 {
         // explicit `graph build`. Only reached when the tree changed (the
         // clean-tree short-circuit returns earlier), and the rebuild never
         // reads back into findings or the gate — the graph stays orthogonal.
-        veneer::graph::rebuild(root, &cfg);
+        veneer::graph::rebuild(at, &cfg);
     }
     code
 }
 
-fn cmd_oxidize(root: &Path, args: &[String]) -> i32 {
+fn cmd_oxidize(at: &Layout, args: &[String]) -> i32 {
     let mut file: Option<String> = None;
     let mut compact = false;
     let mut i = 0;
@@ -228,15 +155,15 @@ fn cmd_oxidize(root: &Path, args: &[String]) -> i32 {
             s
         }
     };
-    let cfg = match load_config(root) {
+    let cfg = match load_config(at) {
         Ok(c) => c,
         Err(f) => return if compact { emit_compact(&[f]) } else { emit(&[f]) },
     };
-    let findings = veneer::oxidize::oxidize(root, &shadow, &cfg.oxidize);
+    let findings = veneer::oxidize::oxidize(at, &shadow, &cfg.oxidize);
     if compact { emit_compact(&findings) } else { emit(&findings) }
 }
 
-fn cmd_graph(root: &Path, args: &[String]) -> i32 {
+fn cmd_graph(at: &Layout, args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("build") => {
             let compact = match &args[1..] {
@@ -247,15 +174,15 @@ fn cmd_graph(root: &Path, args: &[String]) -> i32 {
                     return 2;
                 }
             };
-            let cfg = match load_config(root) {
+            let cfg = match load_config(at) {
                 Ok(c) => c,
                 Err(f) => return if compact { emit_compact(&[f]) } else { emit(&[f]) },
             };
-            let graph = match veneer::graph::build(root, &cfg) {
+            let graph = match veneer::graph::build(at, &cfg) {
                 Ok(g) => g,
                 Err(f) => return if compact { emit_compact(&[f]) } else { emit(&[f]) },
             };
-            if let Err(e) = veneer::graph::store(root, &graph) {
+            if let Err(e) = veneer::graph::store(at, &graph) {
                 eprintln!("error: cannot write graph: {e}");
                 return 2;
             }
@@ -277,9 +204,9 @@ fn cmd_graph(root: &Path, args: &[String]) -> i32 {
                     return 2;
                 }
             };
-            match veneer::graph::load(root) {
+            match veneer::graph::load(at) {
                 Ok(g) => {
-                    let stale = veneer::graph::is_stale(&g, root);
+                    let stale = veneer::graph::is_stale(&g, &at.root);
                     let found = veneer::graph::query(&g, target);
                     let entry_json = if compact {
                         veneer::graph::entry_json_compact(found)
@@ -305,12 +232,12 @@ fn cmd_graph(root: &Path, args: &[String]) -> i32 {
     }
 }
 
-fn cmd_usage(root: &Path, args: &[String]) -> i32 {
+fn cmd_usage(at: &Layout, args: &[String]) -> i32 {
     if args == ["--hook"] {
         // Hook mode: stdin is the agent's hook JSON. Always exit 0 — a
         // hook must degrade to silence, never block the user's prompt, so
         // even a malformed config falls back to the default budget.
-        let budget = load_config(root).map(|c| c.usage).unwrap_or_default().budget_tokens;
+        let budget = load_config(at).map(|c| c.usage).unwrap_or_default().budget_tokens;
         use std::io::Read;
         let mut stdin = String::new();
         let _ = std::io::stdin().read_to_string(&mut stdin);
@@ -320,10 +247,10 @@ fn cmd_usage(root: &Path, args: &[String]) -> i32 {
         return 0;
     }
     if args == ["--cycles"] {
-        println!("{}", serde_json::to_string(&veneer::cycles::load(root)).unwrap());
+        println!("{}", serde_json::to_string(&veneer::cycles::load(at)).unwrap());
         return 0;
     }
-    let budget = match load_config(root) {
+    let budget = match load_config(at) {
         Ok(c) => c.usage.budget_tokens,
         Err(f) => return emit_compact(&[f]),
     };
@@ -341,7 +268,7 @@ fn cmd_usage(root: &Path, args: &[String]) -> i32 {
     }
     let discovered = paths.is_empty();
     if discovered {
-        match veneer::usage::claude_code_dir(root) {
+        match veneer::usage::claude_code_dir(&at.root) {
             Some(d) => paths.push(d),
             None => {
                 eprintln!("error: no transcripts given and HOME is unset");
@@ -372,10 +299,10 @@ fn cmd_usage(root: &Path, args: &[String]) -> i32 {
     if r.findings.iter().any(|f| f.severity == Severity::Error) { 1 } else { 0 }
 }
 
-fn cmd_intent(root: &Path, contents: &str, cfg: &veneer::laws::Config) -> i32 {
+fn cmd_intent(at: &Layout, contents: &str, cfg: &veneer::laws::Config) -> i32 {
     match parse_intent(contents) {
         Err(f) => emit(&[f]),
-        Ok(intent) => match execute(root, intent, cfg) {
+        Ok(intent) => match execute(at, intent, cfg) {
             Outcome::Context(c) => {
                 println!("{c}");
                 0
@@ -393,7 +320,7 @@ fn cmd_intent(root: &Path, contents: &str, cfg: &veneer::laws::Config) -> i32 {
     }
 }
 
-fn cmd_state(root: &Path, args: &[String]) -> i32 {
+fn cmd_state(at: &Layout, args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("get") => {
             // `--json` decodes the full stored state to readable JSON on demand;
@@ -406,7 +333,7 @@ fn cmd_state(root: &Path, args: &[String]) -> i32 {
                     return 2;
                 }
             };
-            match load(root) {
+            match load(at) {
                 Ok(s) => {
                     if full {
                         println!("{}", veneer::state::full_json(&s));
@@ -419,12 +346,12 @@ fn cmd_state(root: &Path, args: &[String]) -> i32 {
                 Err(f) => emit(&[f]),
             }
         }
-        Some("reset") => match set_phase(root, Phase::Plan, &[]) {
+        Some("reset") => match set_phase(at, Phase::Plan, &[]) {
             Ok(_) => 0,
             Err(_) => {
                 // Corrupt state: reset must still work — rewrite the default.
                 let s = veneer::state::State::default();
-                match veneer::state::store(root, &s) {
+                match veneer::state::store(at, &s) {
                     Ok(()) => 0,
                     Err(e) => {
                         eprintln!("error: {e}");
@@ -453,10 +380,10 @@ fn cmd_state(root: &Path, args: &[String]) -> i32 {
                     return 2;
                 }
             }
-            let before = load(root).map(|s| s.phase).unwrap_or_default();
-            match set_phase(root, phase, &refs) {
+            let before = load(at).map(|s| s.phase).unwrap_or_default();
+            match set_phase(at, phase, &refs) {
                 Ok(s) => {
-                    veneer::cycles::on_transition(root, before, &s);
+                    veneer::cycles::on_transition(at, before, &s);
                     println!("{}", veneer::state::public_json(&s));
                     0
                 }
@@ -473,31 +400,32 @@ fn cmd_state(root: &Path, args: &[String]) -> i32 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = std::env::current_dir().expect("cwd");
+    let at = Layout::from_env(&root);
+    // Move state an older veneer left in `<root>/.veneer/` into the global
+    // dir, for the commands that read or write project state.
+    const STATEFUL: &[&str] = &["init", "project", "check", "oxidize", "graph", "state", "usage", "mcp", "task", "memory"];
+    let stateful = args.first().is_some_and(|a| STATEFUL.contains(&a.as_str()));
+    match if stateful { at.migrate() } else { Ok(Vec::new()) } {
+        Ok(moved) if !moved.is_empty() => eprintln!("veneer: moved {} to {}", moved.join(", "), at.state_dir.display()),
+        Ok(_) => {}
+        Err(f) => std::process::exit(emit(&[f])),
+    }
+    let rest = args.get(1..).unwrap_or(&[]);
     let code = match args.first().map(String::as_str) {
-        Some("init") => {
-            if args.get(1).map(String::as_str) == Some("--link") {
-                match args.get(2) {
-                    Some(src) => cmd_init(&root, Some(src.as_str())),
-                    None => {
-                        eprintln!("{USAGE}");
-                        2
-                    }
-                }
-            } else {
-                cmd_init(&root, None)
-            }
-        }
-        Some("check") => cmd_check(&root, &args[1..]),
-        Some("oxidize") => cmd_oxidize(&root, &args[1..]),
-        Some("graph") => cmd_graph(&root, &args[1..]),
-        Some("state") => cmd_state(&root, &args[1..]),
-        Some("usage") => cmd_usage(&root, &args[1..]),
-        Some("mcp") => veneer::mcp::serve(root.clone()),
-        Some("net") => veneer::net::cli_net::cmd_net(&args[1..]),
-        Some("task") => veneer::net::cli::cmd_task(&root, &args[1..]),
-        Some("memory") => veneer::net::cli_net::cmd_memory(&root, &args[1..]),
+        Some("init") => cli_project::cmd_init(&at, rest),
+        Some("project") => cli_project::cmd_project(&at, rest),
+        Some("projects") => cli_project::cmd_projects(rest),
+        Some("check") => cmd_check(&at, rest),
+        Some("oxidize") => cmd_oxidize(&at, rest),
+        Some("graph") => cmd_graph(&at, rest),
+        Some("state") => cmd_state(&at, rest),
+        Some("usage") => cmd_usage(&at, rest),
+        Some("mcp") => veneer::mcp::serve(at),
+        Some("net") => veneer::net::cli_net::cmd_net(rest),
+        Some("task") => veneer::net::cli::cmd_task(&at, rest),
+        Some("memory") => veneer::net::cli_net::cmd_memory(&at, rest),
         _ => {
-            eprintln!("{USAGE}{}", veneer::net::cli::USAGE);
+            eprintln!("{USAGE}{}coordination (veneer net):\n{}", cli_project::USAGE, veneer::net::cli::USAGE);
             2
         }
     };

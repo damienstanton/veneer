@@ -3,12 +3,12 @@
 
 use super::envelope::{Check, Outcome, TASK_SCHEMA, Task, TaskResult};
 use super::error::NetError;
+use crate::home::Layout;
 use super::hub::{Hub, LeafContext};
 use super::replica::DEFAULT_LEASE_MS;
 use super::tasks::TaskState;
 use super::witness;
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub const USAGE: &str = "\
   veneer net init --hub <git-remote> [--name <replica>] [--tags a,b] [--harness claude,agy] [--cloud]
@@ -76,7 +76,7 @@ pub fn task_json(t: &TaskState, now: u64) -> Value {
     })
 }
 
-pub fn cmd_task(root: &Path, args: &[String]) -> i32 {
+pub fn cmd_task(at: &Layout, args: &[String]) -> i32 {
     let mut hub = match Hub::load() {
         Ok(h) => h,
         Err(e) => return fail(e),
@@ -85,7 +85,7 @@ pub fn cmd_task(root: &Path, args: &[String]) -> i32 {
     let r = match args.first().map(String::as_str) {
         Some("new") => new(&mut hub, rest),
         Some("list") => list(&hub, rest.iter().any(|a| a == "--all")),
-        Some("show") => show(&hub, root, rest.first().map(String::as_str)),
+        Some("show") => show(&hub, at, rest.first().map(String::as_str)),
         Some("wait") => wait(&mut hub, rest),
         Some("answer") if rest.len() >= 2 => {
             let text = rest[1..].join(" ");
@@ -95,13 +95,13 @@ pub fn cmd_task(root: &Path, args: &[String]) -> i32 {
             let reason = rest[1..].join(" ");
             hub.write(|r| r.cancel(&rest[0], &reason)).map(|_| json!({"canceled": rest[0]}))
         }
-        Some("claim") if rest.len() == 1 => claim(&mut hub, root, &rest[0]),
-        Some("progress") if !rest.is_empty() => LeafContext::require(root).and_then(|c| {
+        Some("claim") if rest.len() == 1 => claim(&mut hub, at, &rest[0]),
+        Some("progress") if !rest.is_empty() => LeafContext::require(at).and_then(|c| {
             let text = rest.join(" ");
             hub.write(|r| r.progress(&c.task, &c.run, &text)).map(|_| json!({"ok": true}))
         }),
-        Some("ask") if !rest.is_empty() => ask(&mut hub, root, rest),
-        Some("complete") => complete(&mut hub, root, rest),
+        Some("ask") if !rest.is_empty() => ask(&mut hub, at, rest),
+        Some("complete") => complete(&mut hub, at, rest),
         _ => return usage(),
     };
     match r {
@@ -145,10 +145,10 @@ fn list(hub: &Hub, all: bool) -> Result<Value, NetError> {
     Ok(json!({"tasks": tasks, "problems": snap.problems}))
 }
 
-fn show(hub: &Hub, root: &Path, id: Option<&str>) -> Result<Value, NetError> {
+fn show(hub: &Hub, at: &Layout, id: Option<&str>) -> Result<Value, NetError> {
     let id = match id {
         Some(i) => i.to_string(),
-        None => LeafContext::require(root)?.task,
+        None => LeafContext::require(at)?.task,
     };
     let t = hub.replica.task(&id)?;
     let mut v = task_json(&t, hub.replica.now());
@@ -156,7 +156,7 @@ fn show(hub: &Hub, root: &Path, id: Option<&str>) -> Result<Value, NetError> {
     Ok(v)
 }
 
-fn claim(hub: &mut Hub, root: &Path, id: &str) -> Result<Value, NetError> {
+fn claim(hub: &mut Hub, at: &Layout, id: &str) -> Result<Value, NetError> {
     let t = hub.replica.task(id)?;
     let harness = std::env::var("VENEER_HARNESS").unwrap_or_else(|_| match t.harness_pref().name() {
         "any" => "claude".into(),
@@ -169,15 +169,15 @@ fn claim(hub: &mut Hub, root: &Path, id: &str) -> Result<Value, NetError> {
     if !hub.replica.still_holds(id, &run)? {
         return Err(NetError::Rejected(format!("lost the claim on {id} to an earlier replica")));
     }
-    LeafContext { task: id.into(), run: run.clone() }.store(root)?;
+    LeafContext { task: id.into(), run: run.clone() }.store(at)?;
     Ok(json!({
         "id": id, "run": run, "lease_minutes": lease / 60_000,
         "resume_session": t.resume_for(&harness), "route": t.route(), "rung": t.rung + 1,
     }))
 }
 
-fn ask(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetError> {
-    let c = LeafContext::require(root)?;
+fn ask(hub: &mut Hub, at: &Layout, rest: &[String]) -> Result<Value, NetError> {
+    let c = LeafContext::require(at)?;
     let session = flag(rest, "--session").map(String::from);
     let q: Vec<&str> = rest
         .iter()
@@ -190,8 +190,8 @@ fn ask(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetError> {
     Ok(json!({"id": c.task, "status": "needs_input"}))
 }
 
-fn complete(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetError> {
-    let c = LeafContext::require(root)?;
+fn complete(hub: &mut Hub, at: &Layout, rest: &[String]) -> Result<Value, NetError> {
+    let c = LeafContext::require(at)?;
     let status = match flag(rest, "--status") {
         Some("done") => Outcome::Done,
         Some("failed") => Outcome::Failed,
@@ -200,7 +200,7 @@ fn complete(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetErr
     let summary = flag(rest, "--summary").ok_or_else(|| NetError::Invalid("--summary is required".into()))?;
     let mut r = TaskResult::new(status, summary);
     r.pr = flag(rest, "--pr").map(String::from);
-    r.branch = flag(rest, "--branch").map(String::from).or_else(|| witness::git(root, &["branch", "--show-current"]).ok());
+    r.branch = flag(rest, "--branch").map(String::from).or_else(|| witness::git(&at.root, &["branch", "--show-current"]).ok());
     r.session_id = flag(rest, "--session").map(String::from);
     r.harness = std::env::var("VENEER_HARNESS").ok();
     r.fatal = rest.iter().any(|a| a == "--fatal");
@@ -211,7 +211,7 @@ fn complete(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetErr
         r.acceptance.push(Check { criterion: crit.into(), pass: verdict == "pass", note: None });
     }
     if status == Outcome::Done && hub.replica.task(&c.task)?.task.gated() {
-        r.witness = Some(witness::gate_witness(root)?);
+        r.witness = Some(witness::gate_witness(at)?);
     }
     hub.write(|rep| rep.complete(&c.task, &c.run, r))?;
     Ok(json!({"id": c.task, "status": hub.replica.task(&c.task)?.status_at(hub.replica.now()).name()}))

@@ -6,6 +6,7 @@ use std::path::Path;
 
 fn veneer(dir: &Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir)
         .args(args)
         .output()

@@ -7,6 +7,7 @@
 
 use crate::usage::{claude_code_dir, parse, summarize, SessionUsage, TranscriptFormat};
 use serde::{Deserialize, Serialize};
+use crate::home::Layout;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,14 +32,14 @@ pub struct CycleRecord {
     pub refs: BTreeMap<String, String>,
 }
 
-fn ledger_path(root: &Path) -> PathBuf {
-    root.join(".veneer/usage.jsonl")
+fn ledger_path(at: &Layout) -> PathBuf {
+    at.file("usage.jsonl")
 }
 
 /// Every well-formed record, oldest first. A missing file is no history;
 /// a malformed line is skipped, never an error.
-pub fn load(root: &Path) -> Vec<CycleRecord> {
-    let Ok(text) = std::fs::read_to_string(ledger_path(root)) else { return Vec::new() };
+pub fn load(at: &Layout) -> Vec<CycleRecord> {
+    let Ok(text) = std::fs::read_to_string(ledger_path(at)) else { return Vec::new() };
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
@@ -71,24 +72,24 @@ fn current_transcript(root: &Path) -> Option<PathBuf> {
 
 /// Append the cycle that just shipped. Best-effort: returns the record on
 /// success, `None` when there is no transcript or the write fails.
-pub fn record_ship(root: &Path, refs: &BTreeMap<String, String>) -> Option<CycleRecord> {
-    let path = current_transcript(root)?;
+pub fn record_ship(at: &Layout, refs: &BTreeMap<String, String>) -> Option<CycleRecord> {
+    let path = current_transcript(&at.root)?;
     let text = std::fs::read_to_string(&path).ok()?;
     let label = path.to_string_lossy().replace('\\', "/");
     let session = summarize(&label, &parse(TranscriptFormat::ClaudeCode, &text), 0);
-    let rec = next_record(&load(root), &session, refs);
-    std::fs::create_dir_all(root.join(".veneer")).ok()?;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(ledger_path(root)).ok()?;
+    let rec = next_record(&load(at), &session, refs);
+    at.ensure_state_dir().ok()?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(ledger_path(at)).ok()?;
     writeln!(f, "{}", serde_json::to_string(&rec).ok()?).ok()?;
     Some(rec)
 }
 
 /// Hook for every surface that sets a phase: record exactly when a cycle
 /// ships (a real transition into Ship, not the idempotent Ship → Ship).
-pub fn on_transition(root: &Path, before: crate::state::Phase, after: &crate::state::State) {
+pub fn on_transition(at: &Layout, before: crate::state::Phase, after: &crate::state::State) {
     use crate::state::Phase::Ship;
     if before != Ship && after.phase == Ship {
-        let _ = record_ship(root, &after.refs);
+        let _ = record_ship(at, &after.refs);
     }
 }
 
@@ -121,7 +122,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".veneer")).unwrap();
         let good = serde_json::to_string(&next_record(&[], &session("a", 1, 2), &BTreeMap::new())).unwrap();
-        std::fs::write(ledger_path(dir.path()), format!("junk\n{good}\n{{}}\n")).unwrap();
-        assert_eq!(load(dir.path()).len(), 1);
+        std::fs::write(ledger_path(&crate::home::Layout::local(dir.path())), format!("junk\n{good}\n{{}}\n")).unwrap();
+        assert_eq!(load(&crate::home::Layout::local(dir.path())).len(), 1);
     }
 }

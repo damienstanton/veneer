@@ -108,18 +108,20 @@ impl Default for Config {
     }
 }
 
-/// Load `.veneer/config.toml` under `root`. Absent file → defaults.
-/// Malformed TOML → a Protocol finding (silent fallback would undermine
-/// the determinism contract).
-pub fn load_config(root: &Path) -> Result<Config, Finding> {
-    let p = root.join(".veneer/config.toml");
+/// Load the config in effect for `at` (see `home` for the lookup order).
+/// No file → defaults. Malformed TOML → a Protocol finding (silent fallback
+/// would undermine the determinism contract).
+pub fn load_config(at: &crate::home::Layout) -> Result<Config, Finding> {
+    let Some(p) = &at.config_file else {
+        return Ok(Config::default());
+    };
     let Ok(raw) = std::fs::read_to_string(p) else {
         return Ok(Config::default());
     };
     toml::from_str(&raw).map_err(|e| {
         Finding::error(
             Law::Protocol,
-            ".veneer/config.toml",
+            &at.config_loc(),
             None,
             &format!("malformed config: {e}"),
             Some("fix the TOML or delete the file to use defaults"),
@@ -268,12 +270,11 @@ pub fn read_tree(root: &Path) -> BTreeMap<String, String> {
 /// Including the config means editing limits or module declarations
 /// invalidates a recorded clean check — the verdict could differ under the
 /// new rules. (The walker skips `.veneer/`, so the tree hash alone cannot
-/// see config edits.)
-pub fn clean_hash(root: &Path) -> u64 {
-    let cfg_raw = std::fs::read_to_string(root.join(".veneer/config.toml")).unwrap_or_default();
-    let mut buf = cfg_raw.into_bytes();
+/// see config edits, and a global config is outside the tree entirely.)
+pub fn clean_hash(at: &crate::home::Layout) -> u64 {
+    let mut buf = at.config_raw().into_bytes();
     buf.push(0);
-    buf.extend_from_slice(&tree_hash(&read_tree(root)).to_be_bytes());
+    buf.extend_from_slice(&tree_hash(&read_tree(&at.root)).to_be_bytes());
     fnv64(&buf)
 }
 

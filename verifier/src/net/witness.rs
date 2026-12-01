@@ -4,7 +4,7 @@
 use super::envelope::Witness;
 use super::error::NetError;
 use crate::laws::clean_hash;
-use crate::state::{Phase, load};
+use crate::state::{Layout, Phase, load};
 use std::path::Path;
 use std::process::Command;
 
@@ -41,15 +41,16 @@ pub fn hash_text(h: u64) -> String {
 }
 
 /// Build the witness, or explain exactly which gate condition fails.
-pub fn gate_witness(root: &Path) -> Result<Witness, NetError> {
-    let state = load(root).map_err(|f| NetError::Rejected(f.message))?;
+pub fn gate_witness(at: &Layout) -> Result<Witness, NetError> {
+    let root = at.root.as_path();
+    let state = load(at).map_err(|f| NetError::Rejected(f.message))?;
     if state.phase != Phase::Ship {
         return Err(NetError::Rejected(format!(
             "veneer phase is {}, not ship; finish the loop with `veneer state set ship`",
             state.phase.name()
         )));
     }
-    let now = clean_hash(root);
+    let now = clean_hash(at);
     if state.last_clean_check != Some(now) {
         return Err(NetError::Rejected(
             "the tree changed after the ship gate; re-run verify (`veneer check`) and ship again".into(),
@@ -62,7 +63,7 @@ pub fn gate_witness(root: &Path) -> Result<Witness, NetError> {
     Ok(Witness {
         clean_hash: hash_text(now),
         commit: git(root, &["rev-parse", "HEAD"])?,
-        cycle_cache_reads: crate::cycles::load(root).last().map(|c| c.cache_read),
+        cycle_cache_reads: crate::cycles::load(at).last().map(|c| c.cache_read),
     })
 }
 
@@ -90,24 +91,24 @@ mod tests {
     }
 
     fn ship(p: &Path) {
-        set_phase(p, Phase::Implement, &[]).unwrap();
-        set_phase(p, Phase::Verify, &[]).unwrap();
-        record_clean_check(p, clean_hash(p)).unwrap();
-        set_phase(p, Phase::Ship, &[]).unwrap();
+        set_phase(&Layout::local(p), Phase::Implement, &[]).unwrap();
+        set_phase(&Layout::local(p), Phase::Verify, &[]).unwrap();
+        record_clean_check(&Layout::local(p), clean_hash(&Layout::local(p))).unwrap();
+        set_phase(&Layout::local(p), Phase::Ship, &[]).unwrap();
     }
 
     #[test]
     fn witness_requires_ship_unchanged_tree_and_commit() {
         let d = repo();
         let p = d.path();
-        assert!(gate_witness(p).unwrap_err().to_string().contains("not ship"));
+        assert!(gate_witness(&Layout::local(p)).unwrap_err().to_string().contains("not ship"));
         ship(p);
-        let w = gate_witness(p).unwrap();
-        assert_eq!(w.clean_hash, hash_text(clean_hash(p)));
+        let w = gate_witness(&Layout::local(p)).unwrap();
+        assert_eq!(w.clean_hash, hash_text(clean_hash(&Layout::local(p))));
         assert_eq!(w.commit.len(), 40);
 
         std::fs::write(p.join("lib.rs"), "pub fn b() {}\n").unwrap();
-        assert!(gate_witness(p).unwrap_err().to_string().contains("tree changed"));
+        assert!(gate_witness(&Layout::local(p)).unwrap_err().to_string().contains("tree changed"));
     }
 
     #[test]
@@ -119,6 +120,6 @@ mod tests {
         assert!(dirty(p).unwrap().is_empty());
         std::fs::write(p.join("new.rs"), "pub fn n() {}\n").unwrap();
         ship(p);
-        assert!(gate_witness(p).unwrap_err().to_string().contains("uncommitted"));
+        assert!(gate_witness(&Layout::local(p)).unwrap_err().to_string().contains("uncommitted"));
     }
 }

@@ -101,7 +101,8 @@ claim; sync; continue only if still the holder. It then:
 
 1. creates a worktree on `veneer/<id>` from `origin/<base>`, runs `veneer init`
    there (installing the skill for both harnesses), sets the state ref
-   `task=<id>`, and writes `.veneer/task.json` with the task and run;
+   `task=<id>`, and writes `task.json` with the task and run to the
+   worktree's state dir (`spec/veneer.md`, Storage);
 2. launches the harness headless (`claude -p` or `agy -p`, JSON output) with a
    prompt that names the leaf protocol;
 3. heartbeats every quarter lease, and stops the harness when the budget runs

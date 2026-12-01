@@ -1,6 +1,6 @@
 ---
 name: veneer
-description: Minimal CTT-grounded harness managing the full task lifecycle (plan → implement → verify → ship) with deterministic law checking and gh-based ticket/PR flow, plus veneer net, a task queue and shared agent memory across Claude Code and Antigravity sessions on any machine. Use when starting, resuming, or shipping any coding task in a veneer-enabled project (one with a .veneer/ directory or veneer binary on PATH), when handing work to another agent or harness, or when VENEER_TASK is set or .veneer/task.json exists.
+description: Minimal CTT-grounded harness managing the full task lifecycle (plan → implement → verify → ship) with deterministic law checking and gh-based ticket/PR flow, plus veneer net, a task queue and shared agent memory across Claude Code and Antigravity sessions on any machine. Use when starting, resuming, or shipping any coding task in a veneer-enabled project (veneer binary on PATH, `veneer project` shows its state), when handing work to another agent or harness, or when VENEER_TASK is set.
 ---
 
 # veneer
@@ -48,7 +48,8 @@ discipline is identical in every language; only who checks it changes.
 
 ## Rules
 
-- Never edit `.veneer/state.toon` by hand; go through `veneer state`.
+- Never edit veneer's state files by hand; go through `veneer state`.
+  `veneer project` shows where this project's state and config live.
   For a readable, parseable dump of the full state, run `veneer state get --json`.
 - Never claim completion while `veneer check` reports Error findings.
 - Findings are the repair signal: read `law`, `location`, `message`, fix
@@ -71,7 +72,7 @@ minimal public surface, and its own comprehensibility. Metadata files
 `loc_exclude` list.
 
 **module_sealing** — a file references another module's internal file.
-Depend on the declared public surface (see `.veneer/config.toml` `[[modules]]`).
+Depend on the declared public surface (see the config's `[[modules]]`; `veneer project` names the file).
 If the surface is missing something you legitimately need, widen the surface
 deliberately (edit config + the module's signature), don't reach inside.
 
@@ -226,7 +227,7 @@ ask the user for the hub remote, never guess one, and never ask for or print a
 token.
 
 **Which role am I?** You are a **leaf** if `VENEER_TASK` is set or
-`.veneer/task.json` exists in the working directory. Otherwise you are an
+`veneer task show` (no id) returns a task. Otherwise you are an
 **orchestrator**.
 
 ### Leaf

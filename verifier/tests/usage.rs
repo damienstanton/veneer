@@ -39,6 +39,7 @@ impl Fixture {
     }
     fn veneer(&self, args: &[&str], stdin: &str) -> std::process::Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
             .current_dir(self.root())
             .env("CLAUDE_CONFIG_DIR", self.config.path())
             .args(args)
@@ -92,6 +93,7 @@ fn transcripts_are_found_from_a_parent_launch_directory() {
     let child = fx.root().join("clone");
     std::fs::create_dir_all(&child).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(&child)
         .env("CLAUDE_CONFIG_DIR", fx.config.path())
         .args(["usage", "--compact"])

@@ -29,6 +29,8 @@ impl Env {
             .env("PATH", path)
             .env("HOME", self.tmp.path())
             .env("VENEER_NET_CONFIG", self.tmp.path().join(cfg))
+            .env_remove("VENEER_HOME")
+            .env_remove("VENEER_STATE")
             .env_remove("VENEER_TASK")
             .env_remove("VENEER_RUN")
             .env_remove("VENEER_REPLICA")
@@ -169,7 +171,7 @@ export VENEER_NET_CONFIG="$REMOTE_CFG" VENEER_CLOUD=agy-remote VENEER_SESSION_ID
 cd "$REMOTE_CLONE"
 git checkout -qB "veneer/$VENEER_TASK" origin/main
 veneer init > /dev/null
-git add -A && git commit -qm "veneer init"
+test -z "$(git status --porcelain)" # global state: init writes nothing into the repo
 echo 'pub fn remote() {}' > remote.rs
 git add remote.rs && git commit -qm "add remote()"
 veneer state set implement > /dev/null

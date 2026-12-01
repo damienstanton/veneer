@@ -31,8 +31,8 @@ fn state_roundtrips_with_content_hash() {
     let mut s = State::default();
     s.phase = Phase::Implement;
     s.refs.insert("issue".into(), "42".into());
-    store(dir.path(), &s).unwrap();
-    let loaded = load(dir.path()).unwrap();
+    store(&veneer::home::Layout::local(dir.path()), &s).unwrap();
+    let loaded = load(&veneer::home::Layout::local(dir.path())).unwrap();
     assert_eq!(loaded.phase, Phase::Implement);
     assert_eq!(loaded.refs["issue"], "42");
 }
@@ -40,7 +40,7 @@ fn state_roundtrips_with_content_hash() {
 #[test]
 fn missing_state_defaults_to_plan() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(load(dir.path()).unwrap().phase, Phase::Plan);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap().phase, Phase::Plan);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn corrupt_state_is_a_protocol_finding() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".veneer")).unwrap();
     std::fs::write(dir.path().join(".veneer/state.json"), "{\"phase\":\"plan\",\"hash\":\"tampered\"}").unwrap();
-    let f = load(dir.path()).unwrap_err();
+    let f = load(&veneer::home::Layout::local(dir.path())).unwrap_err();
     assert_eq!(f.law, Law::Protocol);
 }
 
@@ -57,37 +57,37 @@ fn ship_gate_requires_fresh_clean_check() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("code.rs"), "fn main() {}\n").unwrap();
     // Walk the lifecycle to Verify.
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap();
-    set_phase(dir.path(), Phase::Verify, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
     // No clean check recorded → gate refuses.
-    let f = set_phase(dir.path(), Phase::Ship, &[]).unwrap_err();
+    let f = set_phase(&veneer::home::Layout::local(dir.path()), Phase::Ship, &[]).unwrap_err();
     assert!(f.message.contains("clean check"));
     // Record a clean check of the current tree → gate opens.
-    record_clean_check(dir.path(), veneer::laws::clean_hash(dir.path())).unwrap();
-    set_phase(dir.path(), Phase::Ship, &[("pr".into(), "7".into())]).unwrap();
-    assert_eq!(load(dir.path()).unwrap().phase, Phase::Ship);
-    assert_eq!(load(dir.path()).unwrap().refs["pr"], "7");
+    record_clean_check(&veneer::home::Layout::local(dir.path()), veneer::laws::clean_hash(&veneer::home::Layout::local(dir.path()))).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Ship, &[("pr".into(), "7".into())]).unwrap();
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap().phase, Phase::Ship);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap().refs["pr"], "7");
 }
 
 #[test]
 fn ship_gate_detects_stale_check() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("code.rs"), "fn main() {}\n").unwrap();
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap();
-    set_phase(dir.path(), Phase::Verify, &[]).unwrap();
-    record_clean_check(dir.path(), veneer::laws::clean_hash(dir.path())).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
+    record_clean_check(&veneer::home::Layout::local(dir.path()), veneer::laws::clean_hash(&veneer::home::Layout::local(dir.path()))).unwrap();
     // Tree changes after the clean check → stale → gate refuses.
     std::fs::write(dir.path().join("code.rs"), "fn main() { changed(); }\n").unwrap();
-    let f = set_phase(dir.path(), Phase::Ship, &[]).unwrap_err();
+    let f = set_phase(&veneer::home::Layout::local(dir.path()), Phase::Ship, &[]).unwrap_err();
     assert!(f.message.contains("stale"));
 }
 
 #[test]
 fn set_phase_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap();
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap(); // no-op success
-    assert_eq!(load(dir.path()).unwrap().phase, Phase::Implement);
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap(); // no-op success
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap().phase, Phase::Implement);
 }
 
 #[test]
@@ -97,23 +97,23 @@ fn full_state_roundtrips_including_clean_check() {
     s.phase = Phase::Verify;
     s.refs.insert("issue".into(), "9".into());
     s.last_clean_check = Some(0xdead_beef);
-    store(dir.path(), &s).unwrap();
-    assert_eq!(load(dir.path()).unwrap(), s);
+    store(&veneer::home::Layout::local(dir.path()), &s).unwrap();
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), s);
 }
 
 #[test]
 fn new_cycle_requires_fresh_clean_check() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("code.rs"), "fn main() {}\n").unwrap();
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap();
-    set_phase(dir.path(), Phase::Verify, &[]).unwrap();
-    record_clean_check(dir.path(), veneer::laws::clean_hash(dir.path())).unwrap();
-    set_phase(dir.path(), Phase::Ship, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
+    record_clean_check(&veneer::home::Layout::local(dir.path()), veneer::laws::clean_hash(&veneer::home::Layout::local(dir.path()))).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Ship, &[]).unwrap();
     // New cycle; tree is byte-identical, but the old check must not count.
-    set_phase(dir.path(), Phase::Plan, &[]).unwrap();
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap();
-    set_phase(dir.path(), Phase::Verify, &[]).unwrap();
-    let f = set_phase(dir.path(), Phase::Ship, &[]).unwrap_err();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Plan, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
+    let f = set_phase(&veneer::home::Layout::local(dir.path()), Phase::Ship, &[]).unwrap_err();
     assert!(f.message.contains("clean check"));
 }
 
@@ -122,7 +122,7 @@ fn truncated_state_file_is_a_protocol_finding() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".veneer")).unwrap();
     std::fs::write(dir.path().join(".veneer/state.json"), "{\"phase\":\"pl").unwrap();
-    assert_eq!(load(dir.path()).unwrap_err().law, Law::Protocol);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap_err().law, Law::Protocol);
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn adversarial_state_shapes_are_findings_not_panics() {
     std::fs::create_dir(dir.path().join(".veneer")).unwrap();
     for bad in ["[]", "{\"hash\": 42}", "{\"phase\": 99, \"hash\": \"x\"}", "null"] {
         std::fs::write(dir.path().join(".veneer/state.json"), bad).unwrap();
-        assert_eq!(load(dir.path()).unwrap_err().law, Law::Protocol, "input: {bad}");
+        assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap_err().law, Law::Protocol, "input: {bad}");
     }
 }
 
@@ -141,14 +141,14 @@ fn state_is_persisted_as_toon_not_json() {
     let mut s = State::default();
     s.phase = Phase::Verify;
     s.refs.insert("issue".into(), "5".into());
-    store(dir.path(), &s).unwrap();
+    store(&veneer::home::Layout::local(dir.path()), &s).unwrap();
     let toon = dir.path().join(".veneer/state.toon");
     assert!(toon.exists(), "TOON state file must exist");
     assert!(!dir.path().join(".veneer/state.json").exists(), "no JSON state file written");
     let body = std::fs::read_to_string(&toon).unwrap();
     assert!(!body.trim_start().starts_with('{'), "on-disk state is TOON, not JSON: {body}");
     assert!(serde_json::from_str::<serde_json::Value>(&body).is_err(), "TOON body is not JSON: {body}");
-    assert_eq!(load(dir.path()).unwrap(), s);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), s);
 }
 
 #[test]
@@ -167,14 +167,14 @@ fn legacy_json_migrates_to_toon_on_next_write() {
     std::fs::write(&json_path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
 
     // A read decodes the legacy file faithfully and does not migrate (load is pure).
-    assert_eq!(load(dir.path()).unwrap(), s);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), s);
     assert!(json_path.exists(), "a read must not migrate the legacy file");
 
     // The next write migrates: TOON appears, the legacy JSON is removed.
-    set_phase(dir.path(), Phase::Verify, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
     assert!(dir.path().join(".veneer/state.toon").exists(), "TOON file written on migration");
     assert!(!json_path.exists(), "legacy JSON removed after migration");
-    let loaded = load(dir.path()).unwrap();
+    let loaded = load(&veneer::home::Layout::local(dir.path())).unwrap();
     assert_eq!(loaded.phase, Phase::Verify);
     assert_eq!(loaded.refs["issue"], "5");
 }
@@ -184,7 +184,7 @@ fn tampered_toon_state_is_a_protocol_finding() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = State::default();
     s.phase = Phase::Verify;
-    store(dir.path(), &s).unwrap();
+    store(&veneer::home::Layout::local(dir.path()), &s).unwrap();
     let p = dir.path().join(".veneer/state.toon");
     let body = std::fs::read_to_string(&p).unwrap();
     // Corrupt the embedded hash itself — independent of TOON's exact
@@ -193,7 +193,7 @@ fn tampered_toon_state_is_a_protocol_finding() {
     let tampered = body.replacen("fnv:", "fnv:ff", 1);
     assert_ne!(tampered, body, "tamper must alter the file");
     std::fs::write(&p, tampered).unwrap();
-    assert_eq!(load(dir.path()).unwrap_err().law, Law::Protocol);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap_err().law, Law::Protocol);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn corrupt_legacy_only_file_reports_legacy_path() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".veneer")).unwrap();
     std::fs::write(dir.path().join(".veneer/state.json"), "{\"phase\":\"plan\",\"hash\":\"tampered\"}").unwrap();
-    let f = load(dir.path()).unwrap_err();
+    let f = load(&veneer::home::Layout::local(dir.path())).unwrap_err();
     assert_eq!(f.law, Law::Protocol);
     assert_eq!(f.location.path, ".veneer/state.json", "finding must name the file that was actually read");
 }
@@ -220,7 +220,7 @@ fn unreadable_toon_file_does_not_fall_back_to_legacy() {
     // error on the authoritative path, which must surface, not be masked by
     // silently reading the legacy file underneath it.
     std::fs::create_dir(dir.path().join(".veneer/state.toon")).unwrap();
-    let f = load(dir.path()).unwrap_err();
+    let f = load(&veneer::home::Layout::local(dir.path())).unwrap_err();
     assert_eq!(f.law, Law::Protocol);
     assert_eq!(f.location.path, ".veneer/state.toon", "must not silently fall back to the legacy file");
 }
@@ -242,12 +242,12 @@ fn full_json_report_is_parseable_and_complete() {
 fn non_ascii_refs_roundtrip_through_the_toon_wire() {
     let dir = tempfile::tempdir().unwrap();
     let s = set_phase(
-        dir.path(),
+        &veneer::home::Layout::local(dir.path()),
         Phase::Plan,
         &[("title".into(), "café — テスト 100%".into())],
     )
     .unwrap();
-    let loaded = load(dir.path()).expect("state written by set_phase must load");
+    let loaded = load(&veneer::home::Layout::local(dir.path())).expect("state written by set_phase must load");
     assert_eq!(loaded, s);
 }
 
@@ -255,13 +255,13 @@ fn non_ascii_refs_roundtrip_through_the_toon_wire() {
 fn config_change_stales_clean_check() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("code.rs"), "fn main() {}\n").unwrap();
-    set_phase(dir.path(), Phase::Implement, &[]).unwrap();
-    set_phase(dir.path(), Phase::Verify, &[]).unwrap();
-    record_clean_check(dir.path(), veneer::laws::clean_hash(dir.path())).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Implement, &[]).unwrap();
+    set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
+    record_clean_check(&veneer::home::Layout::local(dir.path()), veneer::laws::clean_hash(&veneer::home::Layout::local(dir.path()))).unwrap();
     // Tightening the config after the clean check must stale the gate:
     // the recorded verdict was earned under different rules.
     std::fs::write(dir.path().join(".veneer/config.toml"), "loc_hard = 1\n").unwrap();
-    let f = set_phase(dir.path(), Phase::Ship, &[]).unwrap_err();
+    let f = set_phase(&veneer::home::Layout::local(dir.path()), Phase::Ship, &[]).unwrap_err();
     assert!(f.message.contains("stale"));
 }
 
@@ -296,7 +296,7 @@ fn legacy_versionless_toon_state_reads_refs_raw() {
     std::fs::create_dir_all(dir.path().join(".veneer")).unwrap();
     std::fs::write(dir.path().join(".veneer/state.toon"), body).unwrap();
 
-    let loaded = load(dir.path()).expect("a pre-1.0 (version-less) TOON state file must load");
+    let loaded = load(&veneer::home::Layout::local(dir.path())).expect("a pre-1.0 (version-less) TOON state file must load");
     assert_eq!(loaded.phase, Phase::Implement);
     assert_eq!(loaded.refs, refs, "refs must be taken raw, byte-identical to the fabricated originals");
     assert_eq!(loaded.last_clean_check, None);
@@ -316,10 +316,10 @@ fn legacy_versionless_toon_state_migrates_version_on_next_write() {
 
     // The next write (any state mutation) must upgrade the wire: version: 1
     // appears, refs are armored, and the file keeps loading correctly.
-    let written = set_phase(dir.path(), Phase::Verify, &[]).unwrap();
+    let written = set_phase(&veneer::home::Layout::local(dir.path()), Phase::Verify, &[]).unwrap();
     let on_disk = std::fs::read_to_string(dir.path().join(".veneer/state.toon")).unwrap();
     assert!(on_disk.contains("version: 1"), "migrated write must carry version: 1: {on_disk}");
-    let loaded = load(dir.path()).unwrap();
+    let loaded = load(&veneer::home::Layout::local(dir.path())).unwrap();
     assert_eq!(loaded, written);
     assert_eq!(loaded.phase, Phase::Verify);
     assert_eq!(loaded.refs["pr"], "https://github.com/x/y/pull/2?q=a%20b");
@@ -349,7 +349,7 @@ fn unsupported_future_state_wire_version_is_an_explicit_finding() {
     std::fs::create_dir_all(dir.path().join(".veneer")).unwrap();
     std::fs::write(dir.path().join(".veneer/state.toon"), body).unwrap();
 
-    let err = load(dir.path()).expect_err("a version this binary doesn't understand must not silently load");
+    let err = load(&veneer::home::Layout::local(dir.path())).expect_err("a version this binary doesn't understand must not silently load");
     assert!(
         err.message.contains("unsupported wire version 2"),
         "must name the real problem, not a generic hash mismatch: {}",
@@ -374,7 +374,7 @@ proptest! {
         let mut refs = std::collections::BTreeMap::new();
         refs.insert(key, val);
         let s = veneer::state::State { phase, refs, last_clean_check: witness };
-        veneer::state::store(dir.path(), &s).unwrap();
-        prop_assert_eq!(load(dir.path()).unwrap(), s);
+        veneer::state::store(&veneer::home::Layout::local(dir.path()), &s).unwrap();
+        prop_assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), s);
     }
 }

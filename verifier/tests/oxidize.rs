@@ -76,7 +76,7 @@ fn cargo_available() -> bool {
 }
 
 fn ox(root: &Path, shadow: &str) -> Vec<veneer::laws::Finding> {
-    veneer::oxidize::oxidize(root, shadow, &veneer::oxidize::OxidizeConfig::default())
+    veneer::oxidize::oxidize(&veneer::home::Layout::local(root), shadow, &veneer::oxidize::OxidizeConfig::default())
 }
 
 // No cargo needed: edition validation rejects before any scratch-crate run.
@@ -88,7 +88,7 @@ fn injecting_edition_is_rejected_as_protocol() {
         steady_timeout_ms: 2000,
         cold_timeout_ms: 30000,
     };
-    let fs = veneer::oxidize::oxidize(dir.path(), "pub fn f() {}\n", &cfg);
+    let fs = veneer::oxidize::oxidize(&veneer::home::Layout::local(dir.path()), "pub fn f() {}\n", &cfg);
     assert_eq!(fs.len(), 1);
     assert_eq!(fs[0].law, veneer::laws::Law::Protocol);
     // Nothing was compiled, so no scratch crate was created.
