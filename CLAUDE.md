@@ -37,7 +37,7 @@ The repository has four layers:
 - `usage` — per-session token accounting from an agent's own transcript (Claude Code JSONL today, behind the `TranscriptFormat` sum type): turns, cache reads, mean/peak/last context, reads past `[usage] budget_tokens`, `context_budget` warnings, and the `veneer usage --hook` response. Orthogonal to the laws and the gate.
 - `cycles` — the per-cycle ledger `.veneer/usage.jsonl`: one line appended, best-effort, on each real transition into Ship, holding that cycle's own cache reads. A sidecar like the graph, never part of the hashed state file.
 - `mcp` — thin MCP adapter over `laws`, `state`, `oxidize`, `graph`, `usage`, and `net` (`veneer_check`, `veneer_state`, `veneer_oxidize`, `veneer_graph`, `veneer_usage`, `veneer_task`, `veneer_memory` tools, served over stdio via `rmcp`).
-- `net` — veneer net, the cross-harness coordination layer (`spec/net.md`), in its own submodules:
+- `net` — veneer net, the multi-agent coordination layer (`spec/net.md`) — single-harness fleets and cross-harness ones alike, in its own submodules:
   - `envelope` (task/result wire types, `Witness`), `error` (`NetError`, rendered as Protocol findings), `hlc` (hybrid logical clock), `op` (op alphabet, per-replica `ops/<replica>.jsonl` append/load), `tasks` (deterministic task fold, `tasks_tests.rs` beside it), `memory` (LWW memory map), `replica` (emit ops, snapshot, claimable).
   - `sync` (git hub: open, lock, commit-rebase-push), `hub` (a replica bound to its hub; `LeafContext` from `.veneer/task.json` or `VENEER_TASK`/`VENEER_RUN`), `config` (`~/.config/veneer/net.toml`).
   - `witness` (ship-gate proof for `done`), `harness` (Claude Code / Antigravity headless adapters), `worker` (claim, per-task worktree, supervise, fallback result).

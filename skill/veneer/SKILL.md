@@ -212,9 +212,12 @@ The gate has already proven the tree clean; this phase is delivery.
 
 `veneer net` is a task queue plus shared memory that every Claude Code and
 Antigravity session reads and writes the same way, through this CLI or the
-`veneer_task` / `veneer_memory` MCP tools. It syncs through a git hub, so it
-works across machines and cloud sessions. Every command prints JSON; failures
-are protocol findings. If `veneer net status` says no config, ask the user for
+`veneer_task` / `veneer_memory` MCP tools. This works just as well for a
+single-harness fleet — one Claude Code session orchestrating sub-agents or
+parallel sessions, no Antigravity involved — as it does across harnesses;
+leave `harness` at its default (`"any"`) and it never comes up. It syncs
+through a git hub, so it works across machines and cloud sessions. Every
+command prints JSON; failures are protocol findings. If `veneer net status` says no config, ask the user for
 the hub remote and run `veneer net init --hub <git-remote>`. Cloud sandboxes are
 detected in Claude Code; in an Antigravity Remote Agent set `VENEER_CLOUD=agy-remote`
 first. With `VENEER_NET_HUB` set, no init is needed. Setting up a hub, and giving

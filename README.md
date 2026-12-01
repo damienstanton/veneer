@@ -45,9 +45,9 @@ To have the agent warned in-session once its context passes `[usage] budget_toke
 
     {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "veneer usage --hook"}]}]}}
 
-## Coordinate agents across harnesses and machines
+## Coordinate agents, single-harness or across harnesses and machines
 
-`veneer net` adds a task queue and shared agent memory that Claude Code and Antigravity sessions use the same way, on any machine or in the cloud. It syncs through any git remote as an op-log CRDT, so there's still no service to run.
+`veneer net` adds a task queue and shared agent memory that Claude Code and Antigravity sessions use the same way, on any machine or in the cloud. A task's `harness` defaults to `"any"`, so an all-Claude-Code fleet — one orchestrator session fanning work out to sub-agents or parallel sessions — gets the same queue, leases, escalation ladder and shared memory with zero Antigravity involved; cross-harness is an option this unlocks, not a requirement. It syncs through any git remote as an op-log CRDT, so there's still no service to run.
 
     veneer net init --hub git@github.com:you/agent-hub.git   # once per machine or cloud session
     veneer task new task.json                                # orchestrator: queue a task

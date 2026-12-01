@@ -1,8 +1,12 @@
 # veneer net: coordination contract
 
 veneer net lets any number of agent sessions coordinate work and share memory,
-whatever harness runs them (Claude Code, Antigravity) and wherever they run (a
-local machine, a cloud session). It extends veneer's single-repo lifecycle to a
+whatever harness runs them (Claude Code, Antigravity, or just one of them) and
+wherever they run (a local machine, a cloud session). A fleet that only ever
+runs Claude Code — one orchestrator session queuing tasks for sub-agents or
+parallel sessions on the same or other machines — is a first-class case, not
+a degenerate one: `harness` defaults to `"any"` and every rule below holds
+with a single harness in play. It extends veneer's single-repo lifecycle to a
 DAG of tasks across repos. This document is normative for `verifier/src/net/`.
 
 ## 1. Store
