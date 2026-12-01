@@ -47,12 +47,14 @@ jobs:
           manifest-file: .release-please-manifest.json
           skip-github-release: true
 
+      # Step env is evaluated even when `if` is false, so parse the PR JSON
+      # in the script: fromJSON on the empty no-PR output fails the job.
       - name: Merge the release PR
-        if: steps.pr.outputs.pr
+        if: steps.pr.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ fromJSON(steps.pr.outputs.pr).number }}
-        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash
+          PR_JSON: ${{ steps.pr.outputs.pr }}
+        run: gh pr merge "$(jq -r .number <<<"$PR_JSON")" --repo "$GITHUB_REPOSITORY" --squash
 
       # Also recovers a release PR that was merged by hand or by an earlier
       # run that failed before tagging.
