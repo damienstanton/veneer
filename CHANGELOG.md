@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/damienstanton/veneer/compare/v1.1.0...v1.2.0) (2026-12-01)
+
+
+### Features
+
+* veneer net, a cross-harness task queue and agent memory ([#25](https://github.com/damienstanton/veneer/issues/25)) ([3a2d7b8](https://github.com/damienstanton/veneer/commit/3a2d7b8e1685a6f1e400439e2a821302a11340b1))
+
 ## [1.1.0](https://github.com/damienstanton/veneer/compare/v1.0.0...v1.1.0) (2026-12-01)
 
 
