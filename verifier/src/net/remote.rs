@@ -60,6 +60,7 @@ pub fn invocation(spec: &LaunchSpec) -> Invocation {
     // Remote sessions support plan and accept-edits; auto maps to accept-edits.
     let mode = if spec.task.permissions == Permissions::Plan { "plan" } else { "accept-edits" };
     agy.extend(["--mode".into(), mode.into()]);
+    agy.extend(spec.route.args.iter().cloned());
     if let Some(conv) = spec.resume_session {
         agy.extend(["--conversation".into(), conv.into()]);
     }
@@ -109,8 +110,19 @@ mod tests {
             resume_session: None,
             extra_args: &[],
             remote_project: Some("tasknet"),
+            route: &NO_ROUTE,
+            attempts: &[],
+            rungs: 1,
         }
     }
+
+    static NO_ROUTE: crate::net::route::Resolved = crate::net::route::Resolved {
+        route: crate::net::route::Route { harness: None, tier: None, model: None, effort: None },
+        model: None,
+        effort: None,
+        args: vec![],
+        unapplied: vec![],
+    };
 
     #[test]
     fn prompt_spells_out_identity_setup_and_push() {

@@ -3,6 +3,8 @@
 
 use crate::net::envelope::{HarnessPref, Permissions, Task};
 use crate::net::error::NetError;
+use crate::net::route::{Resolved, Role};
+use crate::net::tasks::Attempt;
 use serde::Deserialize;
 use std::path::Path;
 
@@ -61,6 +63,12 @@ pub struct LaunchSpec<'a> {
     pub extra_args: &'a [String],
     /// The agy remote project, for [`Harness::AgyRemote`].
     pub remote_project: Option<&'a str>,
+    /// The model and effort this run uses.
+    pub route: &'a Resolved,
+    /// Failed runs that escalated to this one, oldest first.
+    pub attempts: &'a [Attempt],
+    /// Rungs in the task's ladder (1 when it has none).
+    pub rungs: usize,
 }
 
 /// The prompt every leaf receives. It is explicit about the skill and the exit
@@ -97,11 +105,65 @@ pub fn leaf_prompt(spec: &LaunchSpec) -> String {
     }
     p.push_str(&format!("\n## Deliver\n\n{:?}", t.deliver).to_lowercase());
     p.push('\n');
+    p.push_str(&routing_section(spec));
     if !spec.dialogue.is_empty() {
         p.push_str("\n## Earlier questions and answers\n\n");
         for d in spec.dialogue {
             p.push_str(d);
             p.push_str("\n\n");
+        }
+    }
+    p
+}
+
+/// What the leaf should know about its role, its model, and its ladder: the
+/// planner/executor/reviewer split, and when to stop and hand the task up.
+fn routing_section(spec: &LaunchSpec) -> String {
+    let t = spec.task;
+    let rung = spec.attempts.len();
+    let mut p = format!("\n## Routing\n\nYou run on {} (rung {} of {}).", spec.route.label(), rung + 1, spec.rungs.max(1));
+    if !spec.route.unapplied.is_empty() {
+        p.push_str(&format!(" Not applied on this machine: {}.", spec.route.unapplied.join("; ")));
+    }
+    p.push('\n');
+    if !t.gated() {
+        p.push_str("This task is not gated: report done without shipping (no code change is expected).\n");
+    }
+    match t.role {
+        Some(Role::Plan) => p.push_str(
+            "You are the planner. Do not edit files. Read what you need, then either answer directly (if the task \
+             is small enough for one step, do it) or decompose it into self-contained subtasks and queue each with \
+             `veneer task new -`. Route by difficulty: mechanical edits, tests and docs as `\"role\": \"execute\"` \
+             (fast tier, escalates on failure); subtle concurrency, security or API design with \
+             `\"route\": {\"tier\": \"standard\"}` or `\"frontier\"`. Give each subtask its own acceptance \
+             criteria, `depends_on` where order matters, and add a final `\"role\": \"review\"` task that depends \
+             on the rest. Write the plan and its re-plan triggers with `veneer memory put task:<id> plan handoff`, \
+             and report done with the queued ids in the summary.\n",
+        ),
+        Some(Role::Review) => p.push_str(
+            "You are the reviewer. Do not edit files. For each task in depends_on, `veneer task show <id>`, check \
+             out its branch, confirm the witness (`veneer check` gives the same clean_hash at witness.commit), and \
+             audit for correctness, security and missed acceptance criteria. Report at most a handful of real \
+             findings; queue a `\"role\": \"execute\"` fix task for each, and report done with them listed.\n",
+        ),
+        Some(Role::Execute) | None => {}
+    }
+    if rung + 1 < spec.rungs {
+        p.push_str(
+            "If verification fails twice on the same problem, stop rather than burn budget: run \
+             `veneer task complete --status failed --summary \"<what you tried, what failed, what to try next>\"`. \
+             The task then re-queues on a stronger model or higher effort, which reads your summary. Add `--fatal` \
+             only when no model could succeed (missing access, contradictory task). If the task leaves a design \
+             choice open, `veneer task ask` instead of guessing.\n",
+        );
+    } else {
+        p.push_str("If the task leaves a design choice open, `veneer task ask` instead of guessing.\n");
+    }
+    if !spec.attempts.is_empty() {
+        p.push_str("\n## Earlier attempts (they failed; do not repeat them)\n\n");
+        for a in spec.attempts {
+            let route = [a.model.as_deref(), a.effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            p.push_str(&format!("- {} [{}{}]: {}\n", a.run, a.harness, if route.is_empty() { String::new() } else { format!(", {route}") }, a.summary));
         }
     }
     p
@@ -116,6 +178,7 @@ pub fn invocation(h: Harness, spec: &LaunchSpec) -> Invocation {
     }
     let prompt = leaf_prompt(spec);
     let mut args: Vec<String> = vec!["-p".into(), prompt, "--output-format".into(), "json".into()];
+    args.extend(spec.route.args.iter().cloned());
     match h {
         Harness::Claude => {
             let mode = match spec.task.permissions {
@@ -166,7 +229,11 @@ pub fn invocation(h: Harness, spec: &LaunchSpec) -> Invocation {
             ("VENEER_TASK".into(), spec.task_id.into()),
             ("VENEER_RUN".into(), spec.run.into()),
             ("VENEER_HARNESS".into(), h.name().into()),
-        ],
+        ]
+        .into_iter()
+        .chain(spec.route.model.clone().map(|m| ("VENEER_MODEL".to_string(), m)))
+        .chain(spec.route.effort.map(|e| ("VENEER_EFFORT".to_string(), e.name().to_string())))
+        .collect(),
     }
 }
 
@@ -307,6 +374,8 @@ mod tests {
         .unwrap()
     }
 
+    static NO_ROUTE: Resolved = Resolved { route: crate::net::route::Route { harness: None, tier: None, model: None, effort: None }, model: None, effort: None, args: vec![], unapplied: vec![] };
+
     fn spec<'a>(t: &'a Task, d: &'a [String], resume: Option<&'a str>) -> LaunchSpec<'a> {
         LaunchSpec {
             task: t,
@@ -318,6 +387,9 @@ mod tests {
             resume_session: resume,
             extra_args: &[],
             remote_project: None,
+            route: &NO_ROUTE,
+            attempts: &[],
+            rungs: 1,
         }
     }
 
@@ -379,6 +451,27 @@ mod tests {
         assert!(p.contains("- tests pass"));
         assert!(p.contains("- src/lib.rs"));
         assert!(p.contains("A: v2"));
+    }
+
+    #[test]
+    fn routed_launches_carry_flags_attempts_and_the_escalation_rule() {
+        let mut t = task();
+        t.role = Some(Role::Execute);
+        let r = crate::net::route::resolve("claude", &t.route_at(1), None);
+        let attempts = [Attempt { run: "r1".into(), harness: "claude".into(), model: Some("haiku".into()), effort: Some("high".into()), summary: "tests still red".into() }];
+        let s = LaunchSpec { route: &r, attempts: &attempts, rungs: 3, ..spec(&t, &[], None) };
+        let inv = invocation(Harness::Claude, &s);
+        let a = inv.args.join(" ");
+        assert!(a.contains("--model sonnet --effort high"));
+        assert!(inv.env.contains(&("VENEER_MODEL".into(), "sonnet".into())));
+        let p = leaf_prompt(&s);
+        assert!(p.contains("rung 2 of 3"));
+        assert!(p.contains("r1 [claude, haiku, high]: tests still red"));
+        assert!(p.contains("re-queues on a stronger model"));
+        t.role = Some(Role::Plan);
+        let p = leaf_prompt(&spec(&t, &[], None));
+        assert!(p.contains("You are the planner") && p.contains("not gated"));
+        assert!(!p.contains("re-queues on a stronger model"), "no ladder left");
     }
 
     #[test]

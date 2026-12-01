@@ -2,6 +2,7 @@
 //! leaf hands back (`TaskResult`). Pure values; validation is data, not panics.
 
 use crate::net::error::NetError;
+use crate::net::route::{self, MAX_LADDER, Role, Route};
 use serde::{Deserialize, Serialize};
 
 pub const TASK_SCHEMA: &str = "veneer.task.v1";
@@ -112,8 +113,18 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
     /// Require a passed veneer ship gate (a `clean_hash` witness) for `done`.
-    #[serde(default = "yes")]
-    pub gate: bool,
+    /// Unset means gated, except for plan and review tasks, which change no code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<bool>,
+    /// Planner, executor or reviewer; sets the default route and ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The first rung: tier, model, effort, and optionally another harness.
+    #[serde(default, skip_serializing_if = "Route::is_empty")]
+    pub route: Route,
+    /// Escalation steps, each laid over the rung below, tried after a failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escalate: Vec<Route>,
 }
 
 impl Task {
@@ -135,7 +146,35 @@ impl Task {
         if self.budget.minutes == 0 || self.budget.minutes > 24 * 60 {
             return bad("budget.minutes must be within 1..=1440".into());
         }
+        if self.escalate.len() > MAX_LADDER {
+            return bad(format!("escalate has at most {MAX_LADDER} steps"));
+        }
+        for (i, r) in self.rungs().iter().enumerate() {
+            if r.model.is_some() && self.harness_at(r) == HarnessPref::Any {
+                return bad(format!("rung {i} names a model but no harness; model ids are per harness, use a tier"));
+            }
+        }
         Ok(())
+    }
+
+    pub fn gated(&self) -> bool {
+        self.gate.unwrap_or(!matches!(self.role, Some(Role::Plan | Role::Review)))
+    }
+
+    /// Route of every rung, the start first.
+    pub fn rungs(&self) -> Vec<Route> {
+        route::rungs(self.role, &self.route, &self.escalate)
+    }
+
+    /// Route of rung `i`, clamped to the last rung.
+    pub fn route_at(&self, i: usize) -> Route {
+        let rs = self.rungs();
+        rs.get(i).or(rs.last()).cloned().unwrap_or_default()
+    }
+
+    /// Harness a rung runs on: the rung's own, else the task's.
+    pub fn harness_at(&self, r: &Route) -> HarnessPref {
+        r.harness.unwrap_or(self.harness)
     }
 }
 
@@ -188,6 +227,10 @@ pub struct TaskResult {
     /// reporting. Orchestrators should review such work by hand.
     #[serde(default = "yes")]
     pub self_reported: bool,
+    /// A failure no stronger model would fix (no access, contradictory task):
+    /// the task fails now instead of climbing its escalation ladder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fatal: bool,
 }
 
 impl TaskResult {
@@ -204,6 +247,7 @@ impl TaskResult {
             session_id: None,
             usage: None,
             self_reported: true,
+            fatal: false,
         }
     }
 
@@ -220,7 +264,7 @@ impl TaskResult {
             if self.acceptance.iter().any(|c| !c.pass) {
                 return bad("done with a failing acceptance check; report failed or ask instead");
             }
-            if task.gate && self.witness.is_none() {
+            if task.gated() && self.witness.is_none() {
                 return bad("done without a veneer ship-gate witness; run veneer to ship first");
             }
         }
@@ -255,7 +299,8 @@ pub(crate) mod tests {
         assert_eq!(t.harness, HarnessPref::Any);
         assert_eq!(t.location, Where::Any);
         assert_eq!(t.permissions, Permissions::Edit);
-        assert!(t.gate);
+        assert!(t.gated());
+        assert_eq!(t.rungs().len(), 1);
         t.validate().unwrap();
     }
 
@@ -283,9 +328,29 @@ pub(crate) mod tests {
         r.acceptance = vec![Check { criterion: "x".into(), pass: false, note: None }];
         assert!(r.validate_for(&t).is_err());
         let mut ungated = task();
-        ungated.gate = false;
+        ungated.gate = Some(false);
         let r = TaskResult::new(Outcome::Done, "ok");
         r.validate_for(&ungated).unwrap();
         TaskResult::new(Outcome::Failed, "nope").validate_for(&t).unwrap();
+    }
+
+    #[test]
+    fn routing_fields_validate() {
+        let t: Task = serde_json::from_str(
+            r#"{"schema":"veneer.task.v1","title":"t","repo":"a/b","prompt":"p","role":"execute",
+                "route":{"effort":"medium"},"escalate":[{"harness":"claude","model":"opus","effort":"max"}]}"#,
+        )
+        .unwrap();
+        t.validate().unwrap();
+        assert_eq!(t.rungs().len(), 2);
+        assert_eq!(t.route_at(9).model.as_deref(), Some("opus"));
+        let mut bad = t.clone();
+        bad.escalate[0].harness = None;
+        assert!(bad.validate().is_err(), "a model id needs a harness");
+        let plan: Task = serde_json::from_str(r#"{"schema":"veneer.task.v1","title":"t","repo":"a/b","prompt":"p","role":"plan"}"#).unwrap();
+        assert!(!plan.gated());
+        // Old envelopes with an explicit gate still read.
+        let old: Task = serde_json::from_str(r#"{"schema":"veneer.task.v1","title":"t","repo":"a/b","prompt":"p","gate":true}"#).unwrap();
+        assert!(old.gated());
     }
 }

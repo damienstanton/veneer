@@ -40,7 +40,8 @@ The repository has four layers:
 - `net` — veneer net, the cross-harness coordination layer (`spec/net.md`), in its own submodules:
   - `envelope` (task/result wire types, `Witness`), `error` (`NetError`, rendered as Protocol findings), `hlc` (hybrid logical clock), `op` (op alphabet, per-replica `ops/<replica>.jsonl` append/load), `tasks` (deterministic task fold, `tasks_tests.rs` beside it), `memory` (LWW memory map), `replica` (emit ops, snapshot, claimable).
   - `sync` (git hub: open, lock, commit-rebase-push), `hub` (a replica bound to its hub; `LeafContext` from `.veneer/task.json` or `VENEER_TASK`/`VENEER_RUN`), `config` (`~/.config/veneer/net.toml`).
-  - `witness` (ship-gate proof for `done`), `harness` (Claude Code / Antigravity headless adapters), `worker` (claim, worktree, supervise, fallback result).
+  - `witness` (ship-gate proof for `done`), `harness` (Claude Code / Antigravity headless adapters), `worker` (claim, per-task worktree, supervise, fallback result).
+  - `route` (model and effort routing: roles, tiers, effort levels, escalation ladders, per-harness resolution and effort clamping; `spec/net.md` §8).
   - `cli`, `cli_net`, `mcp` — `veneer task|memory|net` and the `veneer_task`/`veneer_memory` MCP tools.
 - `main` — CLI dispatch only; no logic.
 

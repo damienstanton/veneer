@@ -10,6 +10,8 @@
 //! - Terminal states (done, failed, canceled) absorb every later op.
 //! - A `done` result is accepted only if it validates against the task
 //!   (passing checks, and a veneer witness when the task is gated).
+//! - A non-fatal `failed` result on a task with rungs left re-queues it one
+//!   rung up its escalation ladder, recording the attempt.
 
 use super::op::{Body, Op};
 use crate::net::envelope::{Outcome, Task, TaskResult};
@@ -25,6 +27,18 @@ pub struct Holder {
     pub harness: String,
     pub lease_ms: u64,
     pub last_beat_ms: u64,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// A failed run that sent the task up a rung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub run: String,
+    pub harness: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub summary: String,
 }
 
 impl Holder {
@@ -75,8 +89,14 @@ pub struct TaskState {
     pub progress: Vec<String>,
     /// Questions and answers, oldest first.
     pub dialogue: Vec<String>,
-    /// Session to resume after an answer.
+    /// Session to resume after an answer or an escalation, and the harness
+    /// it belongs to (a session only resumes in its own harness).
     pub resume_session: Option<String>,
+    pub resume_harness: Option<String>,
+    /// Escalation rung the task is on (0 is the start).
+    pub rung: usize,
+    /// Failed runs that escalated, oldest first.
+    pub attempts: Vec<Attempt>,
     pub result: Option<TaskResult>,
     pub cancel_reason: Option<String>,
     /// Ops that were well-formed but not allowed, with the reason.
@@ -103,6 +123,23 @@ impl TaskState {
         self.status == Status::Running && self.holder.as_ref().is_some_and(|h| h.run == run)
     }
 
+    /// Re-queue one rung up, keeping the failed run's summary and session.
+    fn escalate(&mut self, result: &TaskResult) {
+        if let Some(h) = self.holder.take() {
+            self.attempts.push(Attempt {
+                run: h.run,
+                harness: h.harness.clone(),
+                model: h.model,
+                effort: h.effort,
+                summary: result.summary.clone(),
+            });
+            self.resume_harness = result.session_id.as_ref().map(|_| h.harness);
+        }
+        self.resume_session = result.session_id.clone();
+        self.rung += 1;
+        self.status = Status::Queued;
+    }
+
     fn apply(&mut self, op: &Op) {
         let ms = op.at.wall_ms;
         // Fold lease expiry in at the op's own time, so the rules are time-pure.
@@ -118,7 +155,7 @@ impl TaskState {
             return;
         }
         let denial: Option<String> = match &op.body {
-            Body::TaskClaim { run, harness, lease_ms, .. } => {
+            Body::TaskClaim { run, harness, lease_ms, model, effort, .. } => {
                 if self.status == Status::Queued {
                     self.holder = Some(Holder {
                         run: run.clone(),
@@ -126,6 +163,8 @@ impl TaskState {
                         harness: harness.clone(),
                         lease_ms: *lease_ms,
                         last_beat_ms: ms,
+                        model: model.clone(),
+                        effort: effort.clone(),
                     });
                     self.status = Status::Running;
                     None
@@ -155,6 +194,7 @@ impl TaskState {
                 if self.holds(run) {
                     self.dialogue.push(format!("Q: {question}"));
                     self.resume_session = session_id.clone();
+                    self.resume_harness = self.holder.as_ref().map(|h| h.harness.clone());
                     self.holder = None;
                     self.status = Status::NeedsInput;
                     None
@@ -176,6 +216,9 @@ impl TaskState {
                     Some("result from a run that does not hold the task".into())
                 } else if let Err(e) = result.validate_for(&self.task) {
                     Some(e.to_string())
+                } else if result.status == Outcome::Failed && !result.fatal && self.rung + 1 < self.task.rungs().len() {
+                    self.escalate(result);
+                    None
                 } else {
                     self.status = match result.status {
                         Outcome::Done => Status::Done,
@@ -237,6 +280,9 @@ pub fn fold(ops: &[Op]) -> (BTreeMap<String, TaskState>, Vec<String>) {
                             progress: vec![],
                             dialogue: vec![],
                             resume_session: None,
+                            resume_harness: None,
+                            rung: 0,
+                            attempts: vec![],
                             result: None,
                             cancel_reason: None,
                             ignored: vec![],
@@ -251,6 +297,24 @@ pub fn fold(ops: &[Op]) -> (BTreeMap<String, TaskState>, Vec<String>) {
         }
     }
     (tasks, orphans)
+}
+
+impl TaskState {
+    /// The route of the rung the task is on.
+    pub fn route(&self) -> crate::net::route::Route {
+        self.task.route_at(self.rung)
+    }
+
+    /// The harness preference of the current rung.
+    pub fn harness_pref(&self) -> crate::net::envelope::HarnessPref {
+        self.task.harness_at(&self.route())
+    }
+
+    /// The session to resume, if it belongs to `harness`.
+    pub fn resume_for(&self, harness: &str) -> Option<&str> {
+        let same = self.resume_harness.as_deref().is_none_or(|h| h == harness);
+        self.resume_session.as_deref().filter(|_| same)
+    }
 }
 
 /// Every dependency of `t` is done.

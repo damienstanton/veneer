@@ -6,7 +6,7 @@ use super::hlc::{Clock, now_ms};
 use super::memory::Memory;
 use super::op::{self, Body, MemKind, Op};
 use super::tasks::{self, Status, TaskState};
-use crate::net::envelope::{Task, TaskResult};
+use crate::net::envelope::{HarnessPref, Task, TaskResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -110,13 +110,25 @@ impl Replica {
     /// the next sync: if another replica claimed first, the fold will show its
     /// run as holder and this one must stop (see [`Replica::still_holds`]).
     pub fn claim(&mut self, id: &str, harness: &str, lease_ms: u64) -> Result<String, NetError> {
+        self.claim_routed(id, harness, lease_ms, None, None)
+    }
+
+    /// Claim, recording the model and effort the run will use.
+    pub fn claim_routed(
+        &mut self,
+        id: &str,
+        harness: &str,
+        lease_ms: u64,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<String, NetError> {
         let t = self.task(id)?;
         let status = t.status_at(self.now());
         if status != Status::Queued {
             return Err(NetError::Rejected(format!("task {id} is {}", status.name())));
         }
         let run = format!("{}-{}", self.name(), self.now());
-        self.emit(Body::TaskClaim { id: id.into(), run: run.clone(), harness: harness.into(), lease_ms })?;
+        self.emit(Body::TaskClaim { id: id.into(), run: run.clone(), harness: harness.into(), lease_ms, model, effort })?;
         if self.still_holds(id, &run)? {
             Ok(run)
         } else {
@@ -188,7 +200,7 @@ impl Replica {
             .tasks
             .values()
             .filter(|t| t.status_at(now) == Status::Queued)
-            .filter(|t| fits(&t.task, caps))
+            .filter(|t| fits_pref(&t.task, t.harness_pref(), caps))
             .filter(|t| tasks::deps_done(&snap.tasks, &t.task, now))
             .cloned()
             .collect();
@@ -197,13 +209,19 @@ impl Replica {
     }
 }
 
+/// Whether this machine fits a new task (its first rung).
 pub fn fits(t: &Task, caps: &Capabilities) -> bool {
-    use crate::net::envelope::{HarnessPref, Where};
+    fits_pref(t, t.harness_at(&t.route_at(0)), caps)
+}
+
+/// Whether this machine fits a task whose current rung wants `pref`.
+pub fn fits_pref(t: &Task, pref: HarnessPref, caps: &Capabilities) -> bool {
+    use crate::net::envelope::Where;
     let common = t.machine.as_ref().is_none_or(|m| *m == caps.machine) && t.needs.iter().all(|n| caps.tags.contains(n));
-    if dispatches_remote_agy(t, caps) {
+    if dispatches_remote_agy(t, pref, caps) {
         return common;
     }
-    let harness_ok = match t.harness {
+    let harness_ok = match pref {
         HarnessPref::Any => !caps.harnesses.is_empty(),
         h => caps.harnesses.iter().any(|x| x == h.name()),
     };
@@ -219,9 +237,9 @@ pub fn fits(t: &Task, caps: &Capabilities) -> bool {
 /// that Antigravity may run, and launches them as Remote Agents. `needs` tags
 /// still apply to the machine, which is the honest reading when it is the
 /// dispatcher; a task that needs a tag in the sandbox should not set it.
-pub fn dispatches_remote_agy(t: &Task, caps: &Capabilities) -> bool {
-    use crate::net::envelope::{HarnessPref, Where};
-    caps.local && caps.remote_agy && t.location == Where::Cloud && matches!(t.harness, HarnessPref::Agy | HarnessPref::Any)
+pub fn dispatches_remote_agy(t: &Task, pref: HarnessPref, caps: &Capabilities) -> bool {
+    use crate::net::envelope::Where;
+    caps.local && caps.remote_agy && t.location == Where::Cloud && matches!(pref, HarnessPref::Agy | HarnessPref::Any)
 }
 
 #[cfg(test)]

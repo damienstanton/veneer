@@ -240,7 +240,13 @@ token.
    - `veneer task complete --status done --summary "<one line>" --pr <url> --check '<criterion>=pass' ...`
      after `veneer state set ship` succeeded and the work is committed. `done` is
      refused without a valid ship gate; that is the protocol, not a bug.
-   - `veneer task complete --status failed --summary "<why>"`.
+   - `veneer task complete --status failed --summary "<why>"`. The summary is
+     what the next rung reads: say what you tried, what failed, and what you
+     would try next. If the task has an escalation ladder, a failed result
+     re-queues it on a stronger model or higher effort; add `--fatal` only when
+     no model could succeed (no access, contradictory task).
+   - Stop and fail (or ask) once verification fails twice on the same problem,
+     rather than spending the budget; the prompt says which rung you are on.
    - `veneer task ask "<question>"` when you need a decision. Stop after asking;
      the task resumes in your session once answered.
 
@@ -259,10 +265,30 @@ token.
    Claude session can do. Workers (`veneer net worker`) pick up local tasks; for
    a cloud task, start a cloud session and tell it to run
    `veneer task claim <id>` and then follow the leaf steps.
-4. `veneer task wait <id> ...` returns when each task is done, failed,
+4. Route by model and effort too, the same way on either harness. Fields:
+   `"role"`: `plan` | `execute` | `review`; `"route"`: `{"tier": "fast" |
+   "standard" | "frontier", "effort": "low" | "medium" | "high" | "xhigh" |
+   "max"}` (or `"model"` with a concrete `"harness"`); `"escalate"`: up to 4
+   route steps, each laid over the one before, tried after a failure.
+   - Plan and review on a strong model; execute on a fast one. Roles default
+     to exactly that: plan = frontier/high, review = frontier/xhigh, execute =
+     fast/high and escalates to standard, then frontier. Plan and review tasks
+     are ungated (they change no code).
+   - A planner leaf queues its own routed subtasks plus a review task, so one
+     `{"role": "plan"}` task can stand in for this whole list when the work is
+     large and you are on a cheap model, or out of context.
+   - Use a single routed task for one-shot work (extraction, a rename, docs);
+     use plan, execute, review for multi-step coding.
+   - Spend effort where reasoning is the bottleneck (`xhigh` for concurrency,
+     security, proofs), not on mechanical edits (`low`/`medium`). Each machine
+     clamps effort to what the model supports.
+   - Cross-harness escalation is a step with a harness:
+     `"escalate": [{"tier": "standard"}, {"harness": "claude", "tier": "frontier"}]`.
+5. `veneer task wait <id> ...` returns when each task is done, failed,
    canceled, or needs input. Answer questions with `veneer task answer <id> "<text>"`.
-5. Check each `done` result: `result.witness.clean_hash` and `commit` show the
+6. Check each `done` result: `result.witness.clean_hash` and `commit` show the
    gate passed on that commit, and `self_reported: false` means the worker
    wrote the result because the leaf did not; review that work by hand.
-6. Record cross-task decisions with `veneer memory put repo:<owner/name> ...` so
+   `attempts` lists runs that failed and escalated; `rung` is where it ended.
+7. Record cross-task decisions with `veneer memory put repo:<owner/name> ...` so
    later leaves inherit them.

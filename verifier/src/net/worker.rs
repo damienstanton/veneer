@@ -43,10 +43,11 @@ pub fn run(hub: &mut Hub, once: bool) -> Result<(), NetError> {
             .claimable(&caps)?
             .into_iter()
             .find_map(|t| {
-                if super::replica::dispatches_remote_agy(&t.task, &caps) {
+                let pref = t.harness_pref();
+                if super::replica::dispatches_remote_agy(&t.task, pref, &caps) {
                     return Some((t, Harness::AgyRemote));
                 }
-                Harness::choose(t.task.harness, &available).map(|h| (t, h))
+                Harness::choose(pref, &available).map(|h| (t, h))
             });
         if let Some((t, h)) = next {
             match run_task(hub, &t, h) {
@@ -63,7 +64,9 @@ pub fn run(hub: &mut Hub, once: bool) -> Result<(), NetError> {
 
 fn run_task(hub: &mut Hub, t: &TaskState, h: Harness) -> Result<Status, NetError> {
     let lease = hub.cfg.lease_ms();
-    let run = hub.write(|r| r.claim(&t.id, h.name(), lease))?;
+    let route = hub.cfg.resolve(h, &t.route());
+    let (model, effort) = (route.model.clone(), route.effort.map(|e| e.name().to_string()));
+    let run = hub.write(|r| r.claim_routed(&t.id, h.name(), lease, model, effort))?;
     // Arbitration happens on sync: an earlier claim from another replica wins.
     if !hub.replica.still_holds(&t.id, &run)? {
         return Err(NetError::Rejected("lost the claim to an earlier replica".into()));
@@ -80,6 +83,7 @@ fn run_task(hub: &mut Hub, t: &TaskState, h: Harness) -> Result<Status, NetError
         Err(e) => {
             let mut r = TaskResult::new(Outcome::Failed, format!("worker could not prepare the worktree: {e}"));
             r.self_reported = false;
+            r.fatal = true;
             hub.write(|rep| rep.complete(&t.id, &run, r))?;
             return Ok(Status::Failed);
         }
@@ -94,9 +98,12 @@ fn run_task(hub: &mut Hub, t: &TaskState, h: Harness) -> Result<Status, NetError
         worktree: &wt,
         branch: &branch,
         dialogue: &t.dialogue,
-        resume_session: t.resume_session.as_deref(),
+        resume_session: t.resume_for(h.name()),
         extra_args: &extra,
         remote_project: project.as_deref(),
+        route: &route,
+        attempts: &t.attempts,
+        rungs: t.task.rungs().len(),
     };
     let end = supervise(hub, &t.id, &run, h, &spec, &wt);
     hub.sync();
@@ -193,6 +200,8 @@ pub fn fallback_result(h: Harness, end: &RunEnd, wt: &Path, task: &Task, branch:
     r.session_id = parsed.as_ref().and_then(|p| p.session_id.clone());
     r.usage = parsed.and_then(|p| p.usage);
     r.self_reported = false;
+    // A launch failure is the machine's problem; a stronger model would not fix it.
+    r.fatal = matches!(end, RunEnd::LaunchFailed(_));
     if r.validate_for(task).is_err() {
         // e.g. gated `done` with criteria the worker cannot vouch for.
         r.status = Outcome::Failed;
@@ -218,6 +227,10 @@ fn remote_dir(hub: &Hub, id: &str, run: &str) -> Result<PathBuf, NetError> {
 /// Clone (or reuse) the repo, add a worktree on `veneer/<id>` from the base,
 /// initialize veneer there (which installs the skill for both harnesses), and
 /// record which task and run the worktree belongs to.
+///
+/// The worktree is per task, not per run: a run after an answer or an
+/// escalation continues the earlier run's work in the same directory, which is
+/// also where a resumed session expects to be.
 fn prepare_worktree(hub: &Hub, id: &str, task: &Task, run: &str) -> Result<PathBuf, NetError> {
     let work = hub.cfg.work_dir();
     let repo_dir = match hub.cfg.repos.get(&task.repo) {
@@ -232,8 +245,12 @@ fn prepare_worktree(hub: &Hub, id: &str, task: &Task, run: &str) -> Result<PathB
             p
         }
     };
+    let wt = work.join("worktrees").join(id);
+    if wt.join(".veneer/task.json").exists() {
+        LeafContext { task: id.into(), run: run.into() }.store(&wt)?;
+        return Ok(wt);
+    }
     git(&repo_dir, &["fetch", "-q", "origin", &task.base])?;
-    let wt = work.join("worktrees").join(format!("{id}-{run}"));
     if wt.exists() {
         let _ = git(&repo_dir, &["worktree", "remove", "--force", &wt.to_string_lossy()]);
     }

@@ -17,6 +17,7 @@ pub mod memory;
 pub mod op;
 pub mod remote;
 pub mod replica;
+pub mod route;
 pub mod sync;
 pub mod tasks;
 pub mod witness;

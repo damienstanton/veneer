@@ -5,6 +5,7 @@
 use super::error::NetError;
 use super::harness::{self, Harness};
 use super::replica::Capabilities;
+use super::route::{self, HarnessModels, Resolved, Route};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,10 @@ pub struct NetConfig {
     /// When set, this machine dispatches `agy` cloud tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agy_remote_project: Option<String>,
+    /// Per harness (`claude`, `agy`): model flags, tier names, effort ceilings.
+    /// Unset fields use the built-ins in `route::builtin`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, HarnessModels>,
 }
 
 fn default_branch() -> String {
@@ -144,6 +149,7 @@ impl NetConfig {
             claude_args: vec![],
             agy_args: vec![],
             agy_remote_project: None,
+            models: BTreeMap::new(),
         }
     }
 
@@ -225,6 +231,12 @@ impl NetConfig {
             local: self.local,
             remote_agy: self.agy_remote_project.is_some() && self.harnesses().contains(&Harness::Agy),
         }
+    }
+
+    /// Make a route concrete for `h` on this machine. A Remote Agent is agy.
+    pub fn resolve(&self, h: Harness, r: &Route) -> Resolved {
+        let key = if h == Harness::AgyRemote { "agy" } else { h.name() };
+        route::resolve(key, r, self.models.get(key))
     }
 
     pub fn extra_args(&self, h: Harness) -> &[String] {

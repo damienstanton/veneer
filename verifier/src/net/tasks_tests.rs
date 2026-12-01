@@ -13,7 +13,7 @@ fn create(ms: u64) -> Op {
     op(ms, "orch", Body::TaskCreate { id: "t1".into(), task: task() })
 }
 fn claim(ms: u64, r: &str, run: &str) -> Op {
-    op(ms, r, Body::TaskClaim { id: "t1".into(), run: run.into(), harness: "claude".into(), lease_ms: LEASE })
+    op(ms, r, Body::TaskClaim { id: "t1".into(), run: run.into(), harness: "claude".into(), lease_ms: LEASE, model: None, effort: None })
 }
 fn beat(ms: u64, r: &str, run: &str) -> Op {
     op(ms, r, Body::TaskHeartbeat { id: "t1".into(), run: run.into() })
@@ -127,4 +127,49 @@ fn orphans_and_dependencies() {
     assert!(!deps_done(&m, &dependent, 0));
     let (m, _) = fold(&[create(0), claim(1, "mac", "r1"), done(2, "mac", "r1")]);
     assert!(deps_done(&m, &dependent, 2));
+}
+
+fn failed(ms: u64, r: &str, run: &str, session: Option<&str>, fatal: bool) -> Op {
+    let mut res = TaskResult::new(Outcome::Failed, format!("{run} gave up"));
+    res.session_id = session.map(String::from);
+    res.fatal = fatal;
+    op(ms, r, Body::TaskComplete { id: "t1".into(), run: run.into(), result: res })
+}
+
+fn laddered() -> Op {
+    let mut t = task();
+    t.role = Some(crate::net::route::Role::Execute); // fast, then standard, then frontier
+    op(0, "orch", Body::TaskCreate { id: "t1".into(), task: t })
+}
+
+#[test]
+fn failure_climbs_the_ladder_then_fails() {
+    let s = one(&[laddered(), claim(10, "mac", "r1"), failed(20, "mac", "r1", Some("s1"), false)]);
+    assert_eq!(s.status_at(20), Status::Queued, "rung 0 failed: re-queued");
+    assert_eq!(s.rung, 1);
+    assert_eq!(s.attempts[0].summary, "r1 gave up");
+    assert_eq!(s.resume_for("claude"), Some("s1"));
+    assert_eq!(s.resume_for("agy"), None, "a session resumes only in its own harness");
+    assert_eq!(s.route().tier, Some(crate::net::route::Tier::Standard));
+    let s = one(&[
+        laddered(),
+        claim(10, "mac", "r1"),
+        failed(20, "mac", "r1", None, false),
+        claim(30, "mac", "r2"),
+        failed(40, "mac", "r2", None, false),
+        claim(50, "mini", "r3"),
+        failed(60, "mini", "r3", None, false),
+    ]);
+    assert_eq!(s.attempts.len(), 2);
+    assert_eq!(s.status_at(60), Status::Failed, "the last rung's failure is final");
+    assert!(s.result.is_some());
+}
+
+#[test]
+fn fatal_failures_and_plain_tasks_do_not_escalate() {
+    let s = one(&[laddered(), claim(10, "mac", "r1"), failed(20, "mac", "r1", None, true)]);
+    assert_eq!(s.status_at(20), Status::Failed);
+    let s = one(&[create(0), claim(10, "mac", "r1"), failed(20, "mac", "r1", None, false)]);
+    assert_eq!(s.status_at(20), Status::Failed, "no ladder, no escalation");
+    assert_eq!(s.rung, 0);
 }

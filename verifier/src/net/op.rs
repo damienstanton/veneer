@@ -22,7 +22,17 @@ pub enum MemKind {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Body {
     TaskCreate { id: String, task: Task },
-    TaskClaim { id: String, run: String, harness: String, lease_ms: u64 },
+    TaskClaim {
+        id: String,
+        run: String,
+        harness: String,
+        lease_ms: u64,
+        /// The model and effort the run was launched with, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
     TaskHeartbeat { id: String, run: String },
     TaskProgress { id: String, run: String, text: String },
     TaskAsk { id: String, run: String, question: String, session_id: Option<String> },

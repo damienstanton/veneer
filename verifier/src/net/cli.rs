@@ -22,7 +22,9 @@ pub const USAGE: &str = "\
   veneer task claim <id>                    # leaf without a worker (cloud sessions)
   veneer task progress <text> | ask <question> [--session <id>]
   veneer task complete --status done|failed --summary <s> [--pr <url>] [--branch <b>]
-                       [--check '<criterion>=pass|fail' ...] [--session <id>]
+                       [--check '<criterion>=pass|fail' ...] [--session <id>] [--fatal]
+      a non-fatal failed result re-queues the task one rung up its escalation
+      ladder (stronger model or more effort); --fatal fails it outright
   veneer memory put <scope> <key> <fact|decision|preference|handoff> <value>
   veneer memory get <scope> <key> | del <scope> <key>
   veneer memory recall [--repo <owner/name>] [--task <id>] [--kind <k>] [--prefix <p>]
@@ -60,8 +62,12 @@ pub fn task_json(t: &TaskState, now: u64) -> Value {
         "title": t.task.title,
         "repo": t.task.repo,
         "status": t.status_at(now).name(),
-        "harness": t.task.harness.name(),
-        "holder": t.holder.as_ref().map(|h| json!({"replica": h.replica, "run": h.run, "harness": h.harness})),
+        "harness": t.harness_pref().name(),
+        "role": t.task.role.map(|r| r.name()),
+        "route": t.route().label(),
+        "rung": format!("{}/{}", t.rung + 1, t.task.rungs().len()),
+        "attempts": t.attempts.iter().map(|a| json!({"run": a.run, "harness": a.harness, "model": a.model, "effort": a.effort, "summary": a.summary})).collect::<Vec<_>>(),
+        "holder": t.holder.as_ref().map(|h| json!({"replica": h.replica, "run": h.run, "harness": h.harness, "model": h.model, "effort": h.effort})),
         "depends_on": t.task.depends_on,
         "progress": t.progress.last(),
         "dialogue": t.dialogue,
@@ -152,17 +158,22 @@ fn show(hub: &Hub, root: &Path, id: Option<&str>) -> Result<Value, NetError> {
 
 fn claim(hub: &mut Hub, root: &Path, id: &str) -> Result<Value, NetError> {
     let t = hub.replica.task(id)?;
-    let harness = std::env::var("VENEER_HARNESS").unwrap_or_else(|_| match t.task.harness.name() {
+    let harness = std::env::var("VENEER_HARNESS").unwrap_or_else(|_| match t.harness_pref().name() {
         "any" => "claude".into(),
         h => h.into(),
     });
     let lease = hub.cfg.lease_ms().max(DEFAULT_LEASE_MS);
-    let run = hub.write(|r| r.claim(id, &harness, lease))?;
+    // A self-claiming session already runs on some model; record it if told.
+    let (model, effort) = (std::env::var("VENEER_MODEL").ok(), std::env::var("VENEER_EFFORT").ok());
+    let run = hub.write(|r| r.claim_routed(id, &harness, lease, model, effort))?;
     if !hub.replica.still_holds(id, &run)? {
         return Err(NetError::Rejected(format!("lost the claim on {id} to an earlier replica")));
     }
     LeafContext { task: id.into(), run: run.clone() }.store(root)?;
-    Ok(json!({"id": id, "run": run, "lease_minutes": lease / 60_000, "resume_session": t.resume_session}))
+    Ok(json!({
+        "id": id, "run": run, "lease_minutes": lease / 60_000,
+        "resume_session": t.resume_for(&harness), "route": t.route(), "rung": t.rung + 1,
+    }))
 }
 
 fn ask(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetError> {
@@ -192,13 +203,14 @@ fn complete(hub: &mut Hub, root: &Path, rest: &[String]) -> Result<Value, NetErr
     r.branch = flag(rest, "--branch").map(String::from).or_else(|| witness::git(root, &["branch", "--show-current"]).ok());
     r.session_id = flag(rest, "--session").map(String::from);
     r.harness = std::env::var("VENEER_HARNESS").ok();
+    r.fatal = rest.iter().any(|a| a == "--fatal");
     for chk in flags(rest, "--check") {
         let (crit, verdict) = chk
             .rsplit_once('=')
             .ok_or_else(|| NetError::Invalid(format!("--check {chk:?}: use '<criterion>=pass|fail'")))?;
         r.acceptance.push(Check { criterion: crit.into(), pass: verdict == "pass", note: None });
     }
-    if status == Outcome::Done {
+    if status == Outcome::Done && hub.replica.task(&c.task)?.task.gated() {
         r.witness = Some(witness::gate_witness(root)?);
     }
     hub.write(|rep| rep.complete(&c.task, &c.run, r))?;

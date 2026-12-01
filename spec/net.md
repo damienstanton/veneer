@@ -40,7 +40,7 @@ Folding applies ops in stamp order:
 
 | Op | Allowed when | Effect |
 |---|---|---|
-| `task_claim(run, lease)` | queued | holder := run; running |
+| `task_claim(run, lease, model?, effort?)` | queued | holder := run; running |
 | `task_heartbeat(run)` | running, run holds | lease renewed at op time |
 | `task_progress(run)` | running, run holds | note appended |
 | `task_ask(run, q, session?)` | running, run holds | needs_input; holder cleared; session kept for resume |
@@ -56,6 +56,13 @@ Folding applies ops in stamp order:
   resolve to the earliest stamp on every replica; a later claimant sees its
   claim ignored after the next sync and must stop. Duplicate work is bounded
   by the sync interval; a result from a non-holder is never accepted.
+- **Escalation.** A task's rungs are its start route followed by each
+  `escalate` step laid over the rung below (§8). A valid `failed` result that
+  is not `fatal`, on a task with a rung above the current one, does not end
+  the task: the attempt (run, harness, model, effort, summary) is recorded,
+  the rung goes up by one, the failed run's session is kept for resume in the
+  same harness, and the task is queued again. On the last rung, or when
+  `fatal`, `failed` is terminal. Lapsed leases do not escalate.
 - **Terminal states absorb** every later op.
 - **Disallowed ops** are recorded on the task as `ignored`, with the reason.
 
@@ -133,3 +140,37 @@ a replica with `local = false`: it takes `where = cloud` tasks and never
   are accepted. The worker pulls before each heartbeat, stops the terminal
   once it no longer holds the task, and records the usual fallback result if
   the lease is still its own when the terminal ends.
+
+## 8. Model and effort routing
+
+Tasks route within a harness as well as across harnesses. The envelope says
+what a rung needs in harness-neutral terms; each machine makes it concrete.
+
+- **Route.** `{harness?, tier?, model?, effort?}`. Tiers are `fast`,
+  `standard`, `frontier`; effort is `low` < `medium` < `high` < `xhigh` <
+  `max`. A `model` id is per harness, so a rung that names one must have a
+  concrete harness (refused at validation otherwise).
+- **Rungs.** Rung 0 is the role's default route with `route` laid over it;
+  rung k is rung k-1 with `escalate[k-1]` laid over it. Laying `b` over `a`
+  takes each field `b` sets; a `tier` or a changed `harness` in `b` drops the
+  model `a` named. At most 4 escalation steps.
+- **Roles.** `plan` (frontier, high; no ladder; ungated), `execute` (fast,
+  high; ladder standard then frontier; gated), `review` (frontier, xhigh; no
+  ladder; ungated). An explicit `route` or `escalate` replaces the role's; an
+  explicit `gate` wins. No role and no route means the harness's defaults.
+- **Harness.** The current rung's harness (else the task's) decides which
+  machines fit and which harness the worker launches.
+- **Resolution.** `net.toml` `[models.<harness>]` gives `model_flag`,
+  `effort_flag` (`""` turns one off), `tiers` (tier to model id) and
+  `effort_max` (model id, or `*`, to the highest level it takes); unset fields
+  use built-ins. Claude Code: `--model`, `--effort`, tiers haiku / sonnet /
+  opus. agy: tiers gemini-4-hydrogen / neon / carbon, ceilings xhigh (carbon
+  and argon: high), and no flags until configured. Effort is clamped to the
+  ceiling; a hint that cannot be applied is named in the leaf prompt, never
+  turned into an unknown flag. The worker records the resolved model and
+  effort on its claim and exports `VENEER_MODEL` / `VENEER_EFFORT`.
+- **Continuity.** The worktree is per task (`worktrees/<id>`), so a run after
+  an answer or an escalation continues the earlier work, and a session is
+  resumed only in the harness that owns it. The leaf prompt lists earlier
+  attempts and tells the leaf to stop after two failed verifications of the
+  same problem, so the next rung starts early with a useful summary.

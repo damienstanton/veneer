@@ -78,3 +78,20 @@ If `veneer net status` reports no config, do this:
 | `Authentication failed` or 403 on push | the token is for the wrong owner, lacks Contents write, or an organization has not approved it |
 | `no config` | run `veneer net init`, or set `VENEER_NET_HUB` |
 | two sessions show as one replica | set a distinct `VENEER_REPLICA`; replicas must not share a name |
+
+## Model and effort routing
+
+Tasks can ask for a tier (`fast`, `standard`, `frontier`) and an effort level instead of a concrete model, and the worker maps those to each harness's own models. Claude Code works out of the box (`--model haiku|sonnet|opus`, `--effort`). For Antigravity, tell veneer how agy takes a model and a thinking level, and which model names to use, in `~/.config/veneer/net.toml`:
+
+```toml
+[models.agy]
+model_flag = "--model"          # whatever `agy --help` lists
+effort_flag = "--thinking-level"
+tiers = { fast = "gemini-4-hydrogen", standard = "gemini-4-neon", frontier = "gemini-4-carbon" }
+effort_max = { "*" = "xhigh", "gemini-4-carbon" = "high" }
+
+[models.claude]
+tiers = { fast = "haiku", standard = "sonnet", frontier = "opus" }
+```
+
+Until `model_flag` is set for agy, agy runs on its default model and the leaf is told which hint was not applied. See `spec/net.md` section 8.
