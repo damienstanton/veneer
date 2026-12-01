@@ -2,6 +2,7 @@ use std::process::Command;
 
 fn veneer(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir)
         .args(args)
         .output()
@@ -175,6 +176,7 @@ fn mcp_tools_call_invalid_action_returns_protocol_finding() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())
@@ -199,6 +201,7 @@ fn mcp_state_error_findings_are_compact() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())
@@ -221,6 +224,7 @@ fn mcp_lists_check_and_state_tools() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())
@@ -261,6 +265,7 @@ fn mcp_check_findings_are_compact() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("huge.rs"), "l\n".repeat(1200)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())
@@ -320,6 +325,7 @@ fn mcp_state_response_omits_gate_internals() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())
@@ -398,6 +404,7 @@ fn mcp_server_version_matches_the_crate_version() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())
@@ -436,6 +443,7 @@ fn mcp_session_handles_repeated_calls_cleanly() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir.path())
         .arg("mcp")
         .stdin(std::process::Stdio::piped())

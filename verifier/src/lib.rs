@@ -8,6 +8,8 @@ pub mod mcp;
 pub mod graph;
 pub mod usage;
 pub mod cycles;
+pub mod home;
+pub mod cli_project;
 pub mod net;
 mod graph_lift;
 mod wire;

@@ -4,7 +4,6 @@
 use crate::laws::{loc, run_checks, Config, Finding, Law};
 use crate::state::{set_phase, Phase};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "intent", rename_all = "snake_case")]
@@ -44,8 +43,9 @@ pub fn parse_intent(s: &str) -> Result<AgentIntent, Finding> {
     })
 }
 
-/// Execute an intent against the project at root.
-pub fn execute(root: &Path, intent: AgentIntent, cfg: &Config) -> Outcome {
+/// Execute an intent against the project `at` describes.
+pub fn execute(at: &crate::home::Layout, intent: AgentIntent, cfg: &Config) -> Outcome {
+    let root = at.root.as_path();
     match intent {
         AgentIntent::ExpandContext { query } => {
             let p = root.join(&query);
@@ -75,19 +75,19 @@ pub fn execute(root: &Path, intent: AgentIntent, cfg: &Config) -> Outcome {
             Outcome::Findings(run_checks(root, &[], Some(&patch), cfg))
         }
         AgentIntent::Conclude { summary } => {
-            let before = crate::state::load(root).map(|s| s.phase).unwrap_or_default();
-            match set_phase(root, Phase::Ship, &[]) {
+            let before = crate::state::load(at).map(|s| s.phase).unwrap_or_default();
+            match set_phase(at, Phase::Ship, &[]) {
                 Ok(s) => {
-                    crate::cycles::on_transition(root, before, &s);
+                    crate::cycles::on_transition(at, before, &s);
                     Outcome::Concluded(summary)
                 }
                 Err(f) => Outcome::Findings(vec![f]),
             }
         }
         AgentIntent::Oxidize { shadow } => {
-            Outcome::Findings(crate::oxidize::oxidize(root, &shadow, &cfg.oxidize))
+            Outcome::Findings(crate::oxidize::oxidize(at, &shadow, &cfg.oxidize))
         }
-        AgentIntent::QueryGraph { query } => match crate::graph::load(root) {
+        AgentIntent::QueryGraph { query } => match crate::graph::load(at) {
             Ok(g) => {
                 let stale = crate::graph::is_stale(&g, root);
                 let entry = crate::graph::query(&g, &query).cloned();

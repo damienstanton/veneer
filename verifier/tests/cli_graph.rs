@@ -7,6 +7,7 @@ use std::process::Command;
 
 fn veneer(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir)
         .args(args)
         .output()
@@ -21,6 +22,7 @@ fn veneer(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
 fn mcp_call(dir: &std::path::Path, name: &str, args_json: &str) -> String {
     use std::io::Write;
     let mut child = Command::new(env!("CARGO_BIN_EXE_veneer"))
+        .env("VENEER_STATE", "local")
         .current_dir(dir)
         .arg("mcp")
         .stdin(std::process::Stdio::piped())

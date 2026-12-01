@@ -29,8 +29,8 @@ proptest! {
             semantic_findings: vec![Finding::error(Law::Oxidation, "m.rs", None, &msg, None)],
         });
         let g = Graph { entries, built_from };
-        veneer::graph::store(dir.path(), &g).unwrap();
-        prop_assert_eq!(veneer::graph::load(dir.path()).unwrap(), g);
+        veneer::graph::store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
+        prop_assert_eq!(veneer::graph::load(&veneer::home::Layout::local(dir.path())).unwrap(), g);
     }
 
     #[test]

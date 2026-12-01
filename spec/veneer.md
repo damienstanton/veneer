@@ -9,7 +9,7 @@ foundation is `spec/basis.md`.
    interfaces, explicit effects; errors are data; equality is structural.
 2. **First-principles modules** — every module comprehensible from signature
    + sources alone. Proxy: warn above `loc_soft` (500), error above
-   `loc_hard` (1000); configured in `.veneer/config.toml`. Entries in
+   `loc_hard` (1000); configured in the project's config (see Storage). Entries in
    `loc_exclude` are exempt from the budget check only (extension entries
    like `".json"` match by suffix; all others are root-relative path
    prefixes like `"docs/"`); excluded files still participate in sealing,
@@ -41,7 +41,9 @@ omitted; per-law fix guidance lives in the skill.
 
 ## Binary surface
 
-    veneer init [--link <skill-src-dir>]   # config + skill into .claude/ and .agents/
+    veneer init [--local] [--link <skill-src-dir>]   # register the project, write its config, install the skill
+    veneer project [local|global]          # show, or switch, where the project's state lives
+    veneer projects [--prune]              # list the global dir's projects; drop ones whose path is gone
     veneer check [--compact] [--diff <file>] [--intent <file>] [paths...]
     veneer oxidize [--compact] [--file <shadow.rs>]   # transient Rust type-check
     veneer graph build [--compact] | query [--compact] <path>
@@ -49,16 +51,19 @@ omitted; per-law fix guidance lives in the skill.
     veneer usage [--compact] [--latest] [transcripts...] | --cycles | --hook
     veneer mcp                              # veneer_check / veneer_state / veneer_oxidize / veneer_graph / veneer_usage over stdio
 
-`--link <skill-src-dir>` creates a symlink from `.claude/skills/veneer` (and
-`.agents/skills/veneer`) to the given source directory; without `--link` the
-single skill file is written verbatim. Exit codes: 0 clean (warnings
+`init` installs the skill to `~/.claude/skills/veneer` and
+`~/.agents/skills/veneer`; with `--local`, to the same paths under the project.
+`--link <skill-src-dir>` makes each a symlink to the given source directory;
+without `--link` the single skill file is written verbatim. Exit codes: 0 clean (warnings
 permitted) · 1 error findings · 2 usage error.
 
 `init` is idempotent and is the only manual step when upgrading an existing
 project to a new veneer version: it rewrites the embedded skill only when its
-content changed and leaves an existing `.veneer/config.toml` untouched.
-Everything else is automatic — state files migrate to the current format on
-their next write, and the knowledge graph rebuilds on the next clean `check`.
+content changed (including a copy an older `init` left in the project) and
+leaves an existing config untouched. Everything else is automatic: state left
+in `<root>/.veneer/` by an older veneer moves to the global dir on the first
+command, state files migrate to the current format on their next write, and
+the knowledge graph rebuilds on the next clean `check`.
 
 `--compact` emits the findings JSON on stdout only (no stderr render) and
 omits `suggested_fix` — the token-lean trace for agent consumption. MCP
@@ -66,6 +71,48 @@ findings are always compact. State responses (CLI and MCP) carry `phase` and
 `refs` only; gate internals stay in the state file. `veneer state get --json`
 is the on-demand exception: it decodes the full stored state (including
 `last_clean_check`) to readable, parseable JSON for inspection.
+
+## Storage
+
+veneer keeps each project's files in one global directory, `$VENEER_HOME`,
+else `~/.config/veneer`:
+
+    ~/.config/veneer/
+      config.toml          # optional default laws for every project
+      net.toml             # veneer net machine config
+      projects/<key>/
+        project.toml       # {path, mode}: points back to the project
+        config.toml        # the project's laws (written by `veneer init`)
+        state.toon  graph.toon  usage.jsonl  task.json  leaf.log  oxidize/
+
+`<key>` is the project directory's name plus 8 hex digits of the FNV-1a hash
+of its canonical path, so each path (and each git worktree) has its own state.
+Moving a project starts fresh state; the next clean check rebuilds it.
+
+**Local mode** is opt-in: `veneer init --local` or `veneer project local`
+records `mode = "local"` in `project.toml` and keeps the generated files in
+`<root>/.veneer/` instead. `veneer project global` moves them back.
+`VENEER_STATE=local` forces local mode for one process without recording it.
+With no home directory at all (`HOME` and `VENEER_HOME` unset) veneer uses
+local mode.
+
+**Config lookup** is independent of the mode. The first file that exists wins
+(files are never merged):
+
+1. `<root>/.veneer/config.toml`, committed with the project so CI and every
+   clone check the same laws;
+2. `projects/<key>/config.toml`;
+3. the global `config.toml`;
+4. the built-in defaults.
+
+**Migration.** In global mode, generated files an older veneer left in
+`<root>/.veneer/` move to the project's global dir on the first command; a
+file already present globally is never overwritten, and the regenerable
+`oxidize/` scratch crate is deleted. The repo's `config.toml` stays put.
+
+Over MCP, `veneer_state` with `action: "project"` returns the same JSON as
+`veneer project`: `root`, `key`, `mode`, `state_dir`, `config`,
+`config_source`.
 
 ## Intent ADT
 
@@ -77,7 +124,7 @@ is the on-demand exception: it decodes the full stored state (including
 
 ## State file
 
-`.veneer/state.toon`: `{version, phase, refs, last_clean_check, hash}` encoded as TOON
+`state.toon` in the project's state dir (see Storage): `{version, phase, refs, last_clean_check, hash}` encoded as TOON
 (token-efficient JSON) where `hash` is the FNV-1a content hash of the logical
 state — taken over its canonical JSON form, so the witness is format-independent
 and survives migration. Replayed writes converge; tampering is detected as a
@@ -90,11 +137,11 @@ scalar shapes, so free text is percent-encoded to a conservatively safe ASCII
 subset on the wire); the logical state, the integrity hash, and all JSON
 output carry normal UTF-8.
 
-A project written by an older veneer carries a legacy `.veneer/state.json`.
+A project written by an older veneer carries a legacy `state.json`.
 `load` reads either file (TOON preferred, JSON fallback, decoded identically);
-the next state-mutating write produces `.veneer/state.toon` and removes the
+the next state-mutating write produces `state.toon` and removes the
 legacy JSON. Migration is seamless and invisible. Older veneers also wrote
-`.veneer/state.toon` itself un-armored and without a `version` field (refs
+`state.toon` itself un-armored and without a `version` field (refs
 stored raw, not percent-encoded); such a file is recognized by its
 missing/zero `version`, loads with its refs taken raw rather than
 percent-decoded (an unconditional decode could corrupt a raw ref that
@@ -110,7 +157,8 @@ corrupts the existing state.
 Note: the walker skips `.lock` files (generated artifacts), so lockfile-only edits neither count as modules nor stale the ship gate; their source manifests do.
 
 `last_clean_check` stores the clean-check witness: an FNV-1a hash over the
-raw config bytes and the tree hash. Editing `.veneer/config.toml` therefore
+raw bytes of the config file in effect (empty for the built-in defaults) and
+the tree hash. Editing that config therefore
 stales a recorded clean check, exactly like editing the tree — a verdict
 earned under different rules does not transfer. A full `veneer check` with
 no paths and no diff short-circuits when the current witness matches the
@@ -123,7 +171,7 @@ warnings reappear on the next tree or config change.
 
 `veneer oxidize` lifts an agent-authored Rust *shadow skeleton* into the Rust
 type system: the shadow is written to a persistent scratch crate
-(`.veneer/oxidize/`, ignored via `.veneer/` and skipped by the walker), checked
+(`oxidize/` in the project's state dir, never part of the walked tree), checked
 with `cargo check --message-format=json`. The shadow is never retained as an
 artifact — it is overwritten on the next run. rustc diagnostics
 become `Law::Oxidation` findings (`location.path` is the stable label
@@ -169,16 +217,16 @@ as that entry's `semantic_findings`.
 
 See `spec/oxidation.md` for the lift's preservation invariants and soundness statement.
 
-Output is `.veneer/graph.toon` (TOON-encoded), with its own FNV-1a content-hash
+Output is `graph.toon` in the project's state dir (TOON-encoded), with its own FNV-1a content-hash
 witness and its own staleness witness (`built_from`, a tree hash) — both fully
-independent of `.veneer/state.toon` and the ship-gate `clean_hash`. The graph
+independent of `state.toon` and the ship-gate `clean_hash`. The graph
 is never read by `check`, never gates a transition; a missing or
 stale graph is a query-time concern only. The cache self-heals: a malformed,
 old-format (`version` ≠ current), or hash-mismatched file reads as the empty
 "never built" graph — stale, regenerated by the next clean check — never a
 finding. Only a real IO error (e.g. permission denied) is a Protocol finding.
 Building/rebuilding it is idempotent: an
-unchanged tree always produces a byte-identical `.veneer/graph.toon` (`semantic_findings`
+unchanged tree always produces a byte-identical `graph.toon` (`semantic_findings`
 included — cargo's diagnostics for a fixed shadow are deterministic).
 
 The graph is maintained automatically: a clean full `veneer check` (no paths,
@@ -241,7 +289,7 @@ prompt. Install it as a `UserPromptSubmit` hook:
 
 **Cycles.** A real transition into `ship` (not the idempotent `ship → ship`)
 — by `state set`, MCP `veneer_state`, or the `conclude` intent — appends one
-JSON line to `.veneer/usage.jsonl` (gitignored, walker-skipped):
+JSON line to `usage.jsonl` in the project's state dir:
 `{cycle, transcript, turns, cache_read, end_context, session_turns,
 session_cache_read, refs}`, from the most recently modified top-level
 transcript. `turns`/`cache_read` are the cycle's own cost — the session totals

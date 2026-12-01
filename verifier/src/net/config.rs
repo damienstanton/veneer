@@ -1,5 +1,6 @@
 //! Per-machine configuration for veneer net, kept outside any repo at
-//! `~/.config/veneer/net.toml` (override with `VENEER_NET_CONFIG`). A repo's
+//! `net.toml` in the global dir, `~/.config/veneer` unless `VENEER_HOME` is set
+//! (override the file with `VENEER_NET_CONFIG`). A repo's
 //! `.veneer/config.toml` describes the repo; this file describes the machine.
 
 use super::error::NetError;
@@ -74,7 +75,7 @@ fn home() -> PathBuf {
 pub fn config_path() -> PathBuf {
     std::env::var_os("VENEER_NET_CONFIG")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config/veneer/net.toml"))
+        .unwrap_or_else(|| crate::home::home_dir().unwrap_or_else(|| home().join(".config/veneer")).join("net.toml"))
 }
 
 fn data_dir() -> PathBuf {

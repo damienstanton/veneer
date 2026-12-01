@@ -115,7 +115,8 @@ pub fn parse_diagnostics(stdout: &str) -> Vec<Finding> {
     findings
 }
 
-const SCRATCH_DIR: &str = ".veneer/oxidize";
+/// The scratch crate, inside the project's state dir.
+const SCRATCH_DIR: &str = "oxidize";
 
 /// Why a cargo run did not produce diagnostics. Errors as data.
 enum RunErr {
@@ -131,8 +132,7 @@ fn cargo_toml(edition: &str) -> String {
 
 /// Ensure the scratch crate exists; on first creation, cold-prime it (one-time
 /// generous budget) so the first real oxidation is warm. Idempotent.
-fn scaffold(root: &Path, cfg: &OxidizeConfig) -> Result<(), RunErr> {
-    let dir = root.join(SCRATCH_DIR);
+fn scaffold(dir: &Path, cfg: &OxidizeConfig) -> Result<(), RunErr> {
     let manifest = dir.join("Cargo.toml");
     if manifest.exists() {
         return Ok(());
@@ -148,8 +148,8 @@ fn scaffold(root: &Path, cfg: &OxidizeConfig) -> Result<(), RunErr> {
     Ok(())
 }
 
-fn write_shadow(root: &Path, shadow: &str) -> Result<(), RunErr> {
-    let p = root.join(SCRATCH_DIR).join("src/lib.rs");
+fn write_shadow(dir: &Path, shadow: &str) -> Result<(), RunErr> {
+    let p = dir.join("src/lib.rs");
     std::fs::write(p, shadow).map_err(|e| RunErr::Spawn(e.to_string()))
 }
 
@@ -216,7 +216,7 @@ fn run_err_finding(e: RunErr) -> Finding {
 /// return Oxidation findings (empty = type-coherent). Run failures (cargo
 /// missing, timeout, unwritable scratch) are Protocol findings — outside the
 /// deterministic envelope.
-pub fn oxidize(root: &Path, shadow: &str, cfg: &OxidizeConfig) -> Vec<Finding> {
+pub fn oxidize(at: &crate::home::Layout, shadow: &str, cfg: &OxidizeConfig) -> Vec<Finding> {
     // The edition is interpolated into the scratch crate's Cargo.toml, so it
     // must be a known edition — an allowlist both catches typos and prevents an
     // arbitrary config value from injecting extra TOML (e.g. a `[dependencies]`
@@ -228,16 +228,17 @@ pub fn oxidize(root: &Path, shadow: &str, cfg: &OxidizeConfig) -> Vec<Finding> {
             SHADOW_LABEL,
             None,
             &format!("invalid [oxidize] edition {:?}: expected one of 2015, 2018, 2021, 2024", cfg.edition),
-            Some("set a valid Rust edition in .veneer/config.toml"),
+            Some("set a valid Rust edition in the veneer config (`veneer project` shows which file)"),
         )];
     }
-    if let Err(e) = scaffold(root, cfg) {
+    let dir = at.file(SCRATCH_DIR);
+    if let Err(e) = scaffold(&dir, cfg) {
         return vec![run_err_finding(e)];
     }
-    if let Err(e) = write_shadow(root, shadow) {
+    if let Err(e) = write_shadow(&dir, shadow) {
         return vec![run_err_finding(e)];
     }
-    let manifest = root.join(SCRATCH_DIR).join("Cargo.toml");
+    let manifest = dir.join("Cargo.toml");
     match run_check(&manifest, cfg.steady_timeout_ms) {
         Ok(stdout) => parse_diagnostics(&stdout),
         Err(e) => vec![run_err_finding(e)],

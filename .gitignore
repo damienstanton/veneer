@@ -1,9 +1,7 @@
 target/
-.veneer/state.toon
-.veneer/state.json
-.veneer/graph.toon
-.veneer/oxidize/
+# Generated veneer state (local mode only); the repo config is tracked.
+.veneer/*
+!.veneer/config.toml
 .DS_Store
 docs/superpowers/
 plan.md
-.veneer/usage.jsonl

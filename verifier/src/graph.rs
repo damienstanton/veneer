@@ -76,7 +76,8 @@ fn rel(root: &Path, p: &Path) -> String {
 /// consistent with the module-budget check. One `cargo check` invocation per
 /// Rust file (via `oxidize::oxidize`) — deliberately off the hot path; this
 /// runs only on explicit `veneer graph build`, never inside `veneer check`.
-pub fn build(root: &Path, cfg: &Config) -> Result<Graph, Finding> {
+pub fn build(at: &crate::home::Layout, cfg: &Config) -> Result<Graph, Finding> {
+    let root = at.root.as_path();
     let mut entries = BTreeMap::new();
     for f in laws::walk_files(root) {
         let path = rel(root, &f);
@@ -95,7 +96,7 @@ pub fn build(root: &Path, cfg: &Config) -> Result<Graph, Finding> {
             // shadow's own layout, which has no correspondence to line
             // numbers in the real file — keeping it would pair a real path
             // with an unrelated line, false precision worse than none.
-            let mut findings = crate::oxidize::oxidize(root, &shadow, &cfg.oxidize);
+            let mut findings = crate::oxidize::oxidize(at, &shadow, &cfg.oxidize);
             for f in &mut findings {
                 f.location.path = path.clone();
                 f.location.line = None;
@@ -131,16 +132,18 @@ pub fn catch_and_silence<F: FnOnce() + std::panic::UnwindSafe>(f: F) {
 /// agent running `graph build` explicitly. It returns nothing and never
 /// affects the caller's result — the graph stays orthogonal to findings and
 /// the gate, even if something inside panics.
-pub fn rebuild(root: &Path, cfg: &Config) {
+pub fn rebuild(at: &crate::home::Layout, cfg: &Config) {
     catch_and_silence(|| {
-        if let Ok(g) = build(root, cfg) {
-            let _ = store(root, &g);
+        if let Ok(g) = build(at, cfg) {
+            let _ = store(at, &g);
         }
     });
 }
 
-fn graph_path(root: &Path) -> std::path::PathBuf {
-    root.join(".veneer/graph.toon")
+const GRAPH_FILE: &str = "graph.toon";
+
+fn graph_path(at: &crate::home::Layout) -> std::path::PathBuf {
+    at.file(GRAPH_FILE)
 }
 
 /// Current on-disk graph format version. Bump on any incompatible wire-shape
@@ -276,16 +279,16 @@ fn canonical_bytes(entries: &BTreeMap<String, GraphEntry>, built_from: u64) -> V
 /// Persist the graph as TOON with an embedded content-hash witness — its own
 /// integrity check, independent of `.veneer/state.toon`. Crash-atomic
 /// (temp-write then rename), mirroring `state::store`.
-pub fn store(root: &Path, g: &Graph) -> std::io::Result<()> {
-    std::fs::create_dir_all(root.join(".veneer"))?;
+pub fn store(at: &crate::home::Layout, g: &Graph) -> std::io::Result<()> {
+    at.ensure_state_dir()?;
     let hash = format!("fnv:{:016x}", laws::fnv64(&canonical_bytes(&g.entries, g.built_from)));
     let entries: BTreeMap<String, OnDiskEntry> =
         g.entries.iter().map(|(k, v)| (ascii_safe::encode(k), v.into())).collect();
     let od = OnDisk { version: GRAPH_VERSION, entries, built_from: g.built_from, hash };
     let body = toon_rust::to_string(&od).expect("graph serialization is infallible") + "\n";
-    let tmp = graph_path(root).with_extension("toon.tmp");
+    let tmp = graph_path(at).with_extension("toon.tmp");
     std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, graph_path(root))
+    std::fs::rename(&tmp, graph_path(at))
 }
 
 /// Load the graph. The graph is a cache with its own witness, orthogonal to
@@ -296,17 +299,17 @@ pub fn store(root: &Path, g: &Graph) -> std::io::Result<()> {
 /// `graph build`. Only a real IO error (permission denied, etc.) surfaces
 /// as a Protocol finding — that is a problem with the machine, not the
 /// cache, and regeneration cannot fix it.
-pub fn load(root: &Path) -> Result<Graph, Finding> {
-    let raw = match std::fs::read_to_string(graph_path(root)) {
+pub fn load(at: &crate::home::Layout) -> Result<Graph, Finding> {
+    let raw = match std::fs::read_to_string(graph_path(at)) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Graph::default()),
         Err(e) => {
             return Err(Finding::error(
                 Law::Protocol,
-                ".veneer/graph.toon",
+                &at.loc(GRAPH_FILE),
                 None,
                 &format!("cannot read graph file: {e}"),
-                Some("check permissions on .veneer/graph.toon"),
+                Some("check permissions on the graph file"),
             ))
         }
     };

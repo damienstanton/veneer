@@ -9,7 +9,7 @@ fn cargo_available() -> bool {
 }
 
 fn ox(root: &std::path::Path, shadow: &str) -> Vec<veneer::laws::Finding> {
-    veneer::oxidize::oxidize(root, shadow, &veneer::oxidize::OxidizeConfig::default())
+    veneer::oxidize::oxidize(&veneer::home::Layout::local(root), shadow, &veneer::oxidize::OxidizeConfig::default())
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn build_attributes_semantic_findings_to_the_real_file_not_the_generic_shadow_la
     }
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "pub fn pick(x: &Foo, y: &Foo) -> &Foo { x }\n").unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     let e = &g.entries["a.rs"];
     assert!(!e.semantic_findings.is_empty());
     assert_eq!(e.semantic_findings[0].location.path, "a.rs", "{:?}", e.semantic_findings);
@@ -260,7 +260,7 @@ fn build_extracts_a_clean_rust_module_with_no_semantic_findings() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("lib.rs"), "//! A tiny module.\npub fn add(x: i32, y: i32) -> i32 { x + y }\n")
         .unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     let e = g.entries.get("lib.rs").expect("lib.rs entry");
     assert_eq!(e.path, "lib.rs");
     assert_eq!(e.signatures, vec!["pub fn add(x: i32, y: i32) -> i32".to_string()]);
@@ -274,7 +274,7 @@ fn build_extracts_a_clean_rust_module_with_no_semantic_findings() {
 fn build_skips_canonical_form_for_non_rust_files() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.py"), "def f(x):\n    pass\n").unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     let e = g.entries.get("a.py").expect("a.py entry");
     assert_eq!(e.canonical_form, None);
     assert!(e.semantic_findings.is_empty());
@@ -284,13 +284,13 @@ fn build_skips_canonical_form_for_non_rust_files() {
 fn graph_persists_as_toon_and_round_trips() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "pub fn f(x: i32) -> i32 { x }\n").unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
-    store(dir.path(), &g).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
+    store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
     let toon = dir.path().join(".veneer/graph.toon");
     assert!(toon.exists());
     let body = std::fs::read_to_string(&toon).unwrap();
     assert!(!body.trim_start().starts_with('{'), "on-disk graph is TOON, not JSON: {body}");
-    assert_eq!(load(dir.path()).unwrap(), g);
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), g);
 }
 
 #[test]
@@ -303,10 +303,10 @@ fn graph_with_real_semantic_findings_persists_and_round_trips() {
     // A real Oxidation finding carries a nested `location: {path, line}` —
     // toon_rust's tabular-array encoder previously choked on this.
     std::fs::write(dir.path().join("a.rs"), "pub fn pick(x: &Foo, y: &Foo) -> &Foo { x }\n").unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     assert!(!g.entries["a.rs"].semantic_findings.is_empty(), "fixture should have a real finding");
-    store(dir.path(), &g).unwrap();
-    assert_eq!(load(dir.path()).unwrap(), g);
+    store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), g);
 }
 
 #[test]
@@ -322,10 +322,10 @@ fn graph_with_non_ascii_doc_comments_persists_and_round_trips() {
         "//! Heuristic — not an AST — honest about café, naïve, and 日本語 text.\npub fn f() {}\n",
     )
     .unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     assert!(g.entries["a.rs"].doc_summary.as_ref().unwrap().contains('—'), "fixture must contain non-ASCII");
-    store(dir.path(), &g).unwrap();
-    assert_eq!(load(dir.path()).unwrap(), g);
+    store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
+    assert_eq!(load(&veneer::home::Layout::local(dir.path())).unwrap(), g);
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn catch_and_silence_prevents_a_panic_from_propagating() {
 #[test]
 fn missing_graph_loads_as_empty_default() {
     let dir = tempfile::tempdir().unwrap();
-    let g = load(dir.path()).unwrap();
+    let g = load(&veneer::home::Layout::local(dir.path())).unwrap();
     assert!(g.entries.is_empty());
 }
 
@@ -354,7 +354,7 @@ fn unreadable_graph_file_is_a_protocol_finding_not_a_silent_default() {
     // built" — that would mask a real IO problem as an empty graph.
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".veneer/graph.toon")).unwrap();
-    let f = load(dir.path()).unwrap_err();
+    let f = load(&veneer::home::Layout::local(dir.path())).unwrap_err();
     assert_eq!(f.law, veneer::laws::Law::Protocol);
 }
 
@@ -362,14 +362,14 @@ fn unreadable_graph_file_is_a_protocol_finding_not_a_silent_default() {
 fn tampered_graph_toon_self_heals_to_empty_default() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("m.rs"), "pub fn f() {}\n").unwrap();
-    let g = veneer::graph::build(dir.path(), &veneer::laws::Config::default()).unwrap();
-    veneer::graph::store(dir.path(), &g).unwrap();
+    let g = veneer::graph::build(&veneer::home::Layout::local(dir.path()), &veneer::laws::Config::default()).unwrap();
+    veneer::graph::store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
     let p = dir.path().join(".veneer/graph.toon");
     let raw = std::fs::read_to_string(&p).unwrap();
     // Tamper at the wire level: paths are armored, so "m.rs" is "m%2Ers".
     assert!(raw.contains("m%2Ers"), "wire body: {raw}");
     std::fs::write(&p, raw.replace("m%2Ers", "x%2Ers")).unwrap();
-    let healed = veneer::graph::load(dir.path()).expect("corruption of a cache is absence, not an error");
+    let healed = veneer::graph::load(&veneer::home::Layout::local(dir.path())).expect("corruption of a cache is absence, not an error");
     assert_eq!(healed, veneer::graph::Graph::default());
     assert!(veneer::graph::is_stale(&healed, dir.path()));
 }
@@ -379,41 +379,41 @@ fn malformed_graph_toon_self_heals_to_empty_default() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".veneer")).unwrap();
     std::fs::write(dir.path().join(".veneer/graph.toon"), "not toon {{{").unwrap();
-    assert_eq!(veneer::graph::load(dir.path()).unwrap(), veneer::graph::Graph::default());
+    assert_eq!(veneer::graph::load(&veneer::home::Layout::local(dir.path())).unwrap(), veneer::graph::Graph::default());
 }
 
 #[test]
 fn old_version_graph_self_heals_to_empty_default() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("m.rs"), "pub fn f() {}\n").unwrap();
-    let g = veneer::graph::build(dir.path(), &veneer::laws::Config::default()).unwrap();
-    veneer::graph::store(dir.path(), &g).unwrap();
+    let g = veneer::graph::build(&veneer::home::Layout::local(dir.path()), &veneer::laws::Config::default()).unwrap();
+    veneer::graph::store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
     let p = dir.path().join(".veneer/graph.toon");
     let raw = std::fs::read_to_string(&p).unwrap();
     assert!(raw.contains("version: 1"), "store must write the format version, got:\n{raw}");
     std::fs::write(&p, raw.replace("version: 1", "version: 999")).unwrap();
-    assert_eq!(veneer::graph::load(dir.path()).unwrap(), veneer::graph::Graph::default());
+    assert_eq!(veneer::graph::load(&veneer::home::Layout::local(dir.path())).unwrap(), veneer::graph::Graph::default());
 }
 
 #[test]
 fn versionless_graph_from_an_older_veneer_self_heals() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("m.rs"), "pub fn f() {}\n").unwrap();
-    let g = veneer::graph::build(dir.path(), &veneer::laws::Config::default()).unwrap();
-    veneer::graph::store(dir.path(), &g).unwrap();
+    let g = veneer::graph::build(&veneer::home::Layout::local(dir.path()), &veneer::laws::Config::default()).unwrap();
+    veneer::graph::store(&veneer::home::Layout::local(dir.path()), &g).unwrap();
     let p = dir.path().join(".veneer/graph.toon");
     let raw = std::fs::read_to_string(&p).unwrap();
     // Strip the version line entirely — the pre-1.0 wire shape.
     let stripped: String = raw.lines().filter(|l| !l.starts_with("version:")).map(|l| format!("{l}\n")).collect();
     std::fs::write(&p, stripped).unwrap();
-    assert_eq!(veneer::graph::load(dir.path()).unwrap(), veneer::graph::Graph::default());
+    assert_eq!(veneer::graph::load(&veneer::home::Layout::local(dir.path())).unwrap(), veneer::graph::Graph::default());
 }
 
 #[test]
 fn freshly_built_graph_is_not_stale_but_a_source_edit_makes_it_stale() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "pub fn f() {}\n").unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     assert!(!is_stale(&g, dir.path()));
     std::fs::write(dir.path().join("a.rs"), "pub fn f() { /* changed */ }\n").unwrap();
     assert!(is_stale(&g, dir.path()));
@@ -427,7 +427,7 @@ fn entry_json_compact_strips_suggested_fix_from_semantic_findings() {
     }
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "pub fn pick(x: &Foo, y: &Foo) -> &Foo { x }\n").unwrap();
-    let g = build(dir.path(), &Config::default()).unwrap();
+    let g = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     let entry = query(&g, "a.rs").unwrap();
     assert!(!entry.semantic_findings.is_empty(), "expected a real finding to strip");
     let full = serde_json::to_value(Some(entry)).unwrap();
@@ -447,7 +447,7 @@ fn entry_json_compact_handles_none() {
 fn query_looks_up_an_entry_by_path() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "pub fn f() {}\n").unwrap();
-    let g: Graph = build(dir.path(), &Config::default()).unwrap();
+    let g: Graph = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
     assert!(query(&g, "a.rs").is_some());
     assert!(query(&g, "missing.rs").is_none());
 }
@@ -461,12 +461,12 @@ fn build_twice_on_unchanged_tree_is_byte_identical() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), "//! Doc.\npub fn f(x: Foo) -> Foo { todo!() }\n").unwrap();
     std::fs::write(dir.path().join("a.py"), "def g(x):\n    pass\n").unwrap();
-    let g1 = build(dir.path(), &Config::default()).unwrap();
-    store(dir.path(), &g1).unwrap();
+    let g1 = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
+    store(&veneer::home::Layout::local(dir.path()), &g1).unwrap();
     let bytes1 = std::fs::read(dir.path().join(".veneer/graph.toon")).unwrap();
 
-    let g2 = build(dir.path(), &Config::default()).unwrap();
-    store(dir.path(), &g2).unwrap();
+    let g2 = build(&veneer::home::Layout::local(dir.path()), &Config::default()).unwrap();
+    store(&veneer::home::Layout::local(dir.path()), &g2).unwrap();
     let bytes2 = std::fs::read(dir.path().join(".veneer/graph.toon")).unwrap();
 
     assert_eq!(bytes1, bytes2, "re-running build+store on an unchanged tree must be a no-op");

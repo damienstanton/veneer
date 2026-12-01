@@ -5,7 +5,7 @@
 use crate::laws::{clean_hash, fnv64, Finding, Law};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
+pub use crate::home::Layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,15 +84,18 @@ pub fn transition(current: Phase, requested: Phase) -> Result<(), Finding> {
     }
 }
 
-fn state_path(root: &Path) -> std::path::PathBuf {
-    root.join(".veneer/state.toon")
+const STATE_FILE: &str = "state.toon";
+const LEGACY_FILE: &str = "state.json";
+
+fn state_path(at: &Layout) -> std::path::PathBuf {
+    at.file(STATE_FILE)
 }
 
 /// Pre-TOON state files. Read for backward compatibility and superseded on the
 /// next write (see `store`), so a project written by an older veneer keeps
 /// loading until its next state mutation.
-fn legacy_path(root: &Path) -> std::path::PathBuf {
-    root.join(".veneer/state.json")
+fn legacy_path(at: &Layout) -> std::path::PathBuf {
+    at.file(LEGACY_FILE)
 }
 
 /// The format-independent integrity witness: the FNV-1a hash is taken over the
@@ -160,7 +163,7 @@ mod clean_check_repr {
 /// etc.) is a real failure on the authoritative file and must not be masked by
 /// silently reading a possibly-stale legacy file. Findings report whichever
 /// path was actually the source, never a hardcoded one.
-pub fn load(root: &Path) -> Result<State, Finding> {
+pub fn load(at: &Layout) -> Result<State, Finding> {
     use std::io::ErrorKind;
     let io_finding = |path: &str, e: &std::io::Error| {
         Finding::error(
@@ -171,21 +174,21 @@ pub fn load(root: &Path) -> Result<State, Finding> {
             Some("run `veneer state reset` to start a fresh cycle"),
         )
     };
-    let toon = state_path(root);
-    let legacy = legacy_path(root);
+    let toon = state_path(at);
+    let legacy = legacy_path(at);
     let (raw, is_toon, source) = match std::fs::read_to_string(&toon) {
-        Ok(r) => (r, true, ".veneer/state.toon"),
+        Ok(r) => (r, true, at.loc(STATE_FILE)),
         Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::read_to_string(&legacy) {
-            Ok(r) => (r, false, ".veneer/state.json"),
+            Ok(r) => (r, false, at.loc(LEGACY_FILE)),
             Err(e2) if e2.kind() == ErrorKind::NotFound => return Ok(State::default()),
-            Err(e2) => return Err(io_finding(".veneer/state.json", &e2)),
+            Err(e2) => return Err(io_finding(&at.loc(LEGACY_FILE), &e2)),
         },
-        Err(e) => return Err(io_finding(".veneer/state.toon", &e)),
+        Err(e) => return Err(io_finding(&at.loc(STATE_FILE), &e)),
     };
     let corrupt = |msg: &str| {
         Finding::error(
             Law::Protocol,
-            source,
+            &source,
             None,
             msg,
             Some("run `veneer state reset` to start a fresh cycle"),
@@ -205,7 +208,7 @@ pub fn load(root: &Path) -> Result<State, Finding> {
     if is_toon && od.version > STATE_VERSION {
         return Err(Finding::error(
             Law::Protocol,
-            source,
+            &source,
             None,
             &format!(
                 "state file has unsupported wire version {} (this veneer understands up to {STATE_VERSION})",
@@ -238,8 +241,8 @@ pub fn load(root: &Path) -> Result<State, Finding> {
 /// Crash-atomic: written to a temp file then renamed, so a partial write never
 /// replaces good state. Completes migration by removing any legacy JSON file
 /// once the TOON file is authoritative.
-pub fn store(root: &Path, s: &State) -> std::io::Result<()> {
-    std::fs::create_dir_all(root.join(".veneer"))?;
+pub fn store(at: &Layout, s: &State) -> std::io::Result<()> {
+    at.ensure_state_dir()?;
     let od = OnDisk {
         version: STATE_VERSION,
         phase: s.phase,
@@ -251,11 +254,11 @@ pub fn store(root: &Path, s: &State) -> std::io::Result<()> {
         hash: format!("fnv:{:016x}", fnv64(&canonical_bytes(s))),
     };
     let body = toon_rust::to_string(&od).expect("state serialization is infallible") + "\n";
-    let tmp = state_path(root).with_extension("toon.tmp");
+    let tmp = state_path(at).with_extension("toon.tmp");
     std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, state_path(root))?;
+    std::fs::rename(&tmp, state_path(at))?;
     // Migration: the TOON file is now authoritative; drop a stale legacy file.
-    let legacy = legacy_path(root);
+    let legacy = legacy_path(at);
     if legacy.exists() {
         let _ = std::fs::remove_file(&legacy);
     }
@@ -278,19 +281,22 @@ pub fn full_json(s: &State) -> String {
 
 /// Record that `veneer check` ran clean, storing the clean-check witness
 /// (the `clean_hash` over tree + config) for the ship gate.
-pub fn record_clean_check(root: &Path, hash: u64) -> Result<(), Finding> {
-    let mut s = load(root)?;
+pub fn record_clean_check(at: &Layout, hash: u64) -> Result<(), Finding> {
+    let mut s = load(at)?;
     s.last_clean_check = Some(hash);
-    store(root, &s).map_err(|e| {
-        Finding::error(Law::Protocol, ".veneer/state.toon", None, &format!("cannot write state: {e}"), None)
+    store(at, &s).map_err(|e| {
+        Finding::error(Law::Protocol, &at.loc(STATE_FILE), None, &format!("cannot write state: {e}"), None)
     })
 }
 
 /// The phase-setting judgement: validates the transition, enforces the ship
 /// gate, merges refs, persists. Returns the new state.
-pub fn set_phase(root: &Path, requested: Phase, refs: &[(String, String)]) -> Result<State, Finding> {
-    let mut s = load(root)?;
-    transition(s.phase, requested)?;
+pub fn set_phase(at: &Layout, requested: Phase, refs: &[(String, String)]) -> Result<State, Finding> {
+    let mut s = load(at)?;
+    transition(s.phase, requested).map_err(|mut f| {
+        f.location.path = at.loc(STATE_FILE);
+        f
+    })?;
     if s.phase == Phase::Ship && requested == Phase::Plan {
         // A new cycle requires a fresh clean check; stale validity-by-hash-match
         // across cycles is not accepted.
@@ -298,12 +304,12 @@ pub fn set_phase(root: &Path, requested: Phase, refs: &[(String, String)]) -> Re
     }
     // Ship→Ship is an idempotent no-op and intentionally not re-gated.
     if requested == Phase::Ship && s.phase != Phase::Ship {
-        let current = clean_hash(root);
+        let current = clean_hash(at);
         match s.last_clean_check {
             None => {
                 return Err(Finding::error(
                     Law::Protocol,
-                    ".veneer/state.toon",
+                    &at.loc(STATE_FILE),
                     None,
                     "ship gate: no clean check recorded",
                     Some("run `veneer check` until clean, then ship"),
@@ -312,7 +318,7 @@ pub fn set_phase(root: &Path, requested: Phase, refs: &[(String, String)]) -> Re
             Some(h) if h != current => {
                 return Err(Finding::error(
                     Law::Protocol,
-                    ".veneer/state.toon",
+                    &at.loc(STATE_FILE),
                     None,
                     "ship gate: last clean check is stale (tree or config changed since)",
                     Some("re-run `veneer check`, then ship"),
@@ -325,8 +331,8 @@ pub fn set_phase(root: &Path, requested: Phase, refs: &[(String, String)]) -> Re
     for (k, v) in refs {
         s.refs.insert(k.clone(), v.clone());
     }
-    store(root, &s).map_err(|e| {
-        Finding::error(Law::Protocol, ".veneer/state.toon", None, &format!("cannot write state: {e}"), None)
+    store(at, &s).map_err(|e| {
+        Finding::error(Law::Protocol, &at.loc(STATE_FILE), None, &format!("cannot write state: {e}"), None)
     })?;
     Ok(s)
 }

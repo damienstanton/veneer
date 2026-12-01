@@ -2,12 +2,13 @@
 //! after. Sync failures (offline, no auth) never lose work: ops stay in the
 //! local log and go out with the next successful sync.
 
+use crate::home::Layout;
 use super::config::NetConfig;
 use super::error::NetError;
 use super::replica::Replica;
 use super::sync;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub struct Hub {
     pub cfg: NetConfig,
@@ -60,20 +61,20 @@ pub struct LeafContext {
     pub run: String,
 }
 
-fn context_path(root: &Path) -> PathBuf {
-    root.join(".veneer/task.json")
+fn context_path(at: &Layout) -> PathBuf {
+    at.file("task.json")
 }
 
 impl LeafContext {
-    pub fn store(&self, root: &Path) -> Result<(), NetError> {
-        std::fs::create_dir_all(root.join(".veneer"))?;
+    pub fn store(&self, at: &Layout) -> Result<(), NetError> {
+        at.ensure_state_dir()?;
         let text = serde_json::to_string(self).map_err(|e| NetError::Invalid(e.to_string()))?;
-        std::fs::write(context_path(root), text)?;
+        std::fs::write(context_path(at), text)?;
         Ok(())
     }
 
-    pub fn find(root: &Path) -> Option<LeafContext> {
-        let from_file = std::fs::read_to_string(context_path(root))
+    pub fn find(at: &Layout) -> Option<LeafContext> {
+        let from_file = std::fs::read_to_string(context_path(at))
             .ok()
             .and_then(|t| serde_json::from_str::<LeafContext>(&t).ok());
         match (std::env::var("VENEER_TASK").ok(), std::env::var("VENEER_RUN").ok()) {
@@ -83,9 +84,9 @@ impl LeafContext {
         }
     }
 
-    pub fn require(root: &Path) -> Result<LeafContext, NetError> {
-        LeafContext::find(root).ok_or_else(|| {
-            NetError::Invalid("not inside a task: no VENEER_TASK/VENEER_RUN and no .veneer/task.json; claim one with `veneer task claim <id>`".into())
+    pub fn require(at: &Layout) -> Result<LeafContext, NetError> {
+        LeafContext::find(at).ok_or_else(|| {
+            NetError::Invalid("not inside a task: no VENEER_TASK/VENEER_RUN and no task.json in veneer's state dir; claim one with `veneer task claim <id>`".into())
         })
     }
 }
@@ -98,11 +99,11 @@ mod tests {
     fn leaf_context_round_trips_through_the_worktree() {
         let d = tempfile::tempdir().unwrap();
         let c = LeafContext { task: "t1".into(), run: "mac-1".into() };
-        c.store(d.path()).unwrap();
-        assert_eq!(LeafContext::find(d.path()), Some(c));
+        c.store(&Layout::local(d.path())).unwrap();
+        assert_eq!(LeafContext::find(&Layout::local(d.path())), Some(c));
         let empty = tempfile::tempdir().unwrap();
         if std::env::var("VENEER_TASK").is_err() {
-            assert!(LeafContext::require(empty.path()).is_err());
+            assert!(LeafContext::require(&Layout::local(empty.path())).is_err());
         }
     }
 

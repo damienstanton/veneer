@@ -3,6 +3,7 @@
 //! harness headless, heartbeat while it works, and make sure a result is
 //! recorded even if the leaf exits without reporting.
 
+use crate::home::Layout;
 use super::envelope::{Outcome, Task, TaskResult};
 use super::error::NetError;
 use super::harness::{self, Harness, LaunchSpec};
@@ -119,7 +120,8 @@ fn run_task(hub: &mut Hub, t: &TaskState, h: Harness) -> Result<Status, NetError
 /// it if the budget runs out or the claim is lost (canceled, or out-raced).
 fn supervise(hub: &mut Hub, id: &str, run: &str, h: Harness, spec: &LaunchSpec, wt: &Path) -> RunEnd {
     let inv = harness::invocation(h, spec);
-    let log = std::fs::File::create(wt.join(".veneer/leaf.log"));
+    let at = Layout::from_env(wt);
+    let log = at.ensure_state_dir().and_then(|()| std::fs::File::create(at.file("leaf.log")));
     let mut cmd = Command::new(&inv.program);
     cmd.args(&inv.args).envs(inv.env.iter().cloned()).current_dir(wt).stdout(Stdio::piped());
     // An interactive remote session ends at EOF, so hold its stdin open.
@@ -190,7 +192,7 @@ pub fn fallback_result(h: Harness, end: &RunEnd, wt: &Path, task: &Task, branch:
             None => format!("{} exited ({}) with unreadable output", h.name(), if *success { "ok" } else { "error" }),
         },
     };
-    let witness = witness::gate_witness(wt).ok();
+    let witness = witness::gate_witness(&Layout::from_env(wt)).ok();
     let mut r = TaskResult::new(if witness.is_some() { Outcome::Done } else { Outcome::Failed }, summary);
     if witness.is_some() && push_branch(wt, branch).is_ok() {
         r.branch = Some(branch.into());
@@ -246,8 +248,8 @@ fn prepare_worktree(hub: &Hub, id: &str, task: &Task, run: &str) -> Result<PathB
         }
     };
     let wt = work.join("worktrees").join(id);
-    if wt.join(".veneer/task.json").exists() {
-        LeafContext { task: id.into(), run: run.into() }.store(&wt)?;
+    if Layout::from_env(&wt).file("task.json").exists() {
+        LeafContext { task: id.into(), run: run.into() }.store(&Layout::from_env(&wt))?;
         return Ok(wt);
     }
     git(&repo_dir, &["fetch", "-q", "origin", &task.base])?;
@@ -263,9 +265,11 @@ fn prepare_worktree(hub: &Hub, id: &str, task: &Task, run: &str) -> Result<PathB
     if !init.status.success() {
         return Err(NetError::Io(format!("veneer init: {}", String::from_utf8_lossy(&init.stderr).trim())));
     }
-    crate::state::set_phase(&wt, crate::state::Phase::Plan, &[("task".into(), id.into())])
+    // Resolved after `veneer init`, which may have recorded a storage mode.
+    let at = Layout::from_env(&wt);
+    crate::state::set_phase(&at, crate::state::Phase::Plan, &[("task".into(), id.into())])
         .map_err(|f| NetError::Io(f.message))?;
-    LeafContext { task: id.into(), run: run.into() }.store(&wt)?;
+    LeafContext { task: id.into(), run: run.into() }.store(&at)?;
     Ok(wt)
 }
 

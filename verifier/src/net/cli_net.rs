@@ -3,10 +3,10 @@
 use super::cli::{fail, flag, print, usage};
 use super::config::{NetConfig, config_path};
 use super::error::NetError;
+use crate::home::Layout;
 use super::hub::{Hub, LeafContext};
 use super::op::MemKind;
 use serde_json::json;
-use std::path::Path;
 
 pub fn cmd_net(args: &[String]) -> i32 {
     let rest = args.get(1..).unwrap_or(&[]);
@@ -90,7 +90,7 @@ fn kind(s: &str) -> Result<MemKind, NetError> {
     }
 }
 
-pub fn cmd_memory(root: &Path, args: &[String]) -> i32 {
+pub fn cmd_memory(at: &Layout, args: &[String]) -> i32 {
     let mut hub = match Hub::load() {
         Ok(h) => h,
         Err(e) => return fail(e),
@@ -106,7 +106,7 @@ pub fn cmd_memory(root: &Path, args: &[String]) -> i32 {
             .replica
             .snapshot()
             .map(|s| s.memory.get(&rest[0], &rest[1]).map(entry_json).unwrap_or(json!(null))),
-        Some("recall") => recall(&hub, root, rest),
+        Some("recall") => recall(&hub, at, rest),
         _ => return usage(),
     };
     match r {
@@ -119,9 +119,9 @@ fn entry_json(e: &super::memory::Entry) -> serde_json::Value {
     json!({"scope": e.scope, "key": e.key, "kind": e.kind, "value": e.value, "by": e.by, "at": e.at})
 }
 
-fn recall(hub: &Hub, root: &Path, rest: &[String]) -> Result<serde_json::Value, NetError> {
+fn recall(hub: &Hub, at: &Layout, rest: &[String]) -> Result<serde_json::Value, NetError> {
     // Inside a task, default to that task and its repo.
-    let leaf = LeafContext::find(root);
+    let leaf = LeafContext::find(at);
     let task = flag(rest, "--task").map(String::from).or_else(|| leaf.as_ref().map(|c| c.task.clone()));
     let snap = hub.replica.snapshot()?;
     let repo = flag(rest, "--repo")
