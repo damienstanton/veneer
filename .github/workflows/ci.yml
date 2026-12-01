@@ -37,6 +37,9 @@ jobs:
         with:
           tool: cargo-make
 
+      - name: Lockfile is up to date
+        run: cargo metadata --locked --format-version 1 --manifest-path verifier/Cargo.toml > /dev/null
+
       - name: Test
         run: cargo make test
 

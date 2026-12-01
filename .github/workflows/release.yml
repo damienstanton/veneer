@@ -1,13 +1,25 @@
 name: Release
 
-# Runs after CI finishes on main. If CI is green, release-please either opens
-# or updates the release PR (version bump + changelog from conventional
-# commits), or, once that PR is merged, tags vX.Y.Z and publishes the release.
+# Runs after CI passes on main. If the merged commits include a releasable
+# change (feat, fix, perf, or a breaking change), release-please opens a
+# release PR (version bump + changelog), this job squash-merges it, and
+# release-please runs again to tag vX.Y.Z and publish the release. Prebuilt
+# binaries are then attached to it. No manual step.
+#
+# The merge uses GITHUB_TOKEN, whose pushes don't trigger workflows, so the
+# release commit doesn't start another CI + Release cycle.
+#
+# Run by hand (workflow_dispatch) with a tag to rebuild that tag's binaries.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build binaries for, e.g. v1.1.0
+        required: true
 
 permissions:
   contents: write
@@ -20,27 +32,45 @@ concurrency:
 
 jobs:
   release-please:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     outputs:
-      release_created: ${{ steps.rp.outputs.release_created }}
-      tag_name: ${{ steps.rp.outputs.tag_name }}
+      release_created: ${{ steps.rel.outputs.release_created }}
+      tag_name: ${{ steps.rel.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@v4
-        id: rp
+      - name: Open or update the release PR
+        uses: googleapis/release-please-action@v4
+        id: pr
         with:
-          # A PAT or app token makes CI run on the release PR; the default
-          # GITHUB_TOKEN cannot trigger workflows. Falls back so it still works.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-release: true
+
+      - name: Merge the release PR
+        if: steps.pr.outputs.pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ fromJSON(steps.pr.outputs.pr).number }}
+        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash
+
+      # Also recovers a release PR that was merged by hand or by an earlier
+      # run that failed before tagging.
+      - name: Tag and publish the release
+        uses: googleapis/release-please-action@v4
+        id: rel
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
 
   # Prebuilt binaries, so cloud sandboxes (Claude Code, Antigravity Remote
   # Agents) and Macs can install veneer without a Rust build. Names match
   # what tasknet's bin/veneer-up downloads: veneer-<target>.tar.gz.
   binaries:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.release_created == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -49,21 +79,34 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-latest }
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: ${{ env.TAG }}
+
+      - name: Check the tag matches the crate version
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' verifier/Cargo.toml | head -1)
+          if [ "v$v" != "$TAG" ]; then
+            echo "::error::$TAG points at a commit whose verifier/Cargo.toml version is $v. The tag is on the wrong commit."
+            exit 1
+          fi
+
       - name: Install Rust (stable)
-        run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+        run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+
       - name: Build
-        run: cargo build --release --locked --manifest-path verifier/Cargo.toml --target ${{ matrix.target }}
+        run: cargo build --release --locked --manifest-path verifier/Cargo.toml --target "$TARGET"
+
       - name: Upload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          dir=verifier/target/${{ matrix.target }}/release
+          dir=verifier/target/$TARGET/release
           strip "$dir/veneer" || true
-          tar -czf veneer-${{ matrix.target }}.tar.gz -C "$dir" veneer
-          shasum -a 256 veneer-${{ matrix.target }}.tar.gz > veneer-${{ matrix.target }}.tar.gz.sha256
-          gh release upload ${{ needs.release-please.outputs.tag_name }} \
-            veneer-${{ matrix.target }}.tar.gz veneer-${{ matrix.target }}.tar.gz.sha256 --clobber
+          tar -czf "veneer-$TARGET.tar.gz" -C "$dir" veneer
+          shasum -a 256 "veneer-$TARGET.tar.gz" > "veneer-$TARGET.tar.gz.sha256"
+          gh release upload "$TAG" "veneer-$TARGET.tar.gz" "veneer-$TARGET.tar.gz.sha256" --clobber
