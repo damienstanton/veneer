@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/damienstanton/veneer/compare/v1.1.0...v1.2.0) (2026-12-01)
+
+
+### Features
+
+* global veneer state, with per-project storage as opt-in ([#29](https://github.com/damienstanton/veneer/issues/29)) ([0683cfb](https://github.com/damienstanton/veneer/commit/0683cfb91d643b3340cb6bb3b4964193e59d19e9))
+
 ## [1.1.0](https://github.com/damienstanton/veneer/compare/v1.0.0...v1.1.0) (2026-12-01)
 
 
