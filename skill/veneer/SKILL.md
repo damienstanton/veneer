@@ -1,6 +1,6 @@
 ---
 name: veneer
-description: Minimal CTT-grounded harness managing the full task lifecycle (plan → implement → verify → ship) with deterministic law checking and gh-based ticket/PR flow. Use when starting, resuming, or shipping any coding task in a veneer-enabled project (one with a .veneer/ directory or veneer binary on PATH).
+description: Minimal CTT-grounded harness managing the full task lifecycle (plan → implement → verify → ship) with deterministic law checking and gh-based ticket/PR flow, plus veneer net, a task queue and shared agent memory across Claude Code and Antigravity sessions on any machine. Use when starting, resuming, or shipping any coding task in a veneer-enabled project (one with a .veneer/ directory or veneer binary on PATH), when handing work to another agent or harness, or when VENEER_TASK is set or .veneer/task.json exists.
 ---
 
 # veneer
@@ -207,3 +207,91 @@ The gate has already proven the tree clean; this phase is delivery.
    `veneer state set ship --ref pr=<N>`.
 4. Report the PR URL (or the branch name if untracked) to the user.
 5. Start the next cycle when new work arrives: `veneer state set plan`.
+
+## Coordination (veneer net)
+
+`veneer net` is a task queue plus shared memory that every Claude Code and
+Antigravity session reads and writes the same way, through this CLI or the
+`veneer_task` / `veneer_memory` MCP tools. This works just as well for a
+single-harness fleet — one Claude Code session orchestrating sub-agents or
+parallel sessions, no Antigravity involved — as it does across harnesses;
+leave `harness` at its default (`"any"`) and it never comes up. It syncs
+through a git hub, so it works across machines and cloud sessions. Every
+command prints JSON; failures are protocol findings. If `veneer net status` says no config, ask the user for
+the hub remote and run `veneer net init --hub <git-remote>`. Cloud sandboxes are
+detected in Claude Code; in an Antigravity Remote Agent set `VENEER_CLOUD=agy-remote`
+first. With `VENEER_NET_HUB` set, no init is needed. Setting up a hub, and giving
+each environment access to it, is `docs/net-setup.md` in the veneer repository:
+ask the user for the hub remote, never guess one, and never ask for or print a
+token.
+
+**Which role am I?** You are a **leaf** if `VENEER_TASK` is set or
+`.veneer/task.json` exists in the working directory. Otherwise you are an
+**orchestrator**.
+
+### Leaf
+
+1. `veneer task show` for the task, then `veneer memory recall` for what earlier
+   agents left (it defaults to this task and its repo).
+2. Run the normal loop above, in this worktree, on the branch you were given.
+   `veneer state` already carries `task=<id>` in its refs.
+3. `veneer task progress "<milestone>"` at real milestones, not every step.
+4. Before stopping, record what the next agent needs:
+   `veneer memory put task:<id> <key> handoff "<what's done, what's next>"`;
+   lasting repo facts and decisions go in `repo:<owner/name>` as `fact` or `decision`.
+5. Finish with exactly one of:
+   - `veneer task complete --status done --summary "<one line>" --pr <url> --check '<criterion>=pass' ...`
+     after `veneer state set ship` succeeded and the work is committed. `done` is
+     refused without a valid ship gate; that is the protocol, not a bug.
+   - `veneer task complete --status failed --summary "<why>"`. The summary is
+     what the next rung reads: say what you tried, what failed, and what you
+     would try next. If the task has an escalation ladder, a failed result
+     re-queues it on a stronger model or higher effort; add `--fatal` only when
+     no model could succeed (no access, contradictory task).
+   - Stop and fail (or ask) once verification fails twice on the same problem,
+     rather than spending the budget; the prompt says which rung you are on.
+   - `veneer task ask "<question>"` when you need a decision. Stop after asking;
+     the task resumes in your session once answered.
+
+### Orchestrator
+
+1. Break the work into a DAG of tasks, each self-contained: the leaf sees only
+   its envelope, never your context. Prefer tasks one veneer cycle can ship.
+2. Queue each with `veneer task new <file|->`, JSON like:
+   `{"title": "...", "repo": "owner/name", "prompt": "...", "acceptance": ["..."],
+   "context": ["src/x.rs"], "harness": "any", "where": "any", "needs": [],
+   "depends_on": ["<id>"], "budget": {"minutes": 60}}`.
+   A task becomes claimable only once everything in `depends_on` is done.
+3. Route by harness and place: `"where": "local"` with `"needs": ["macos"]` for
+   Xcode or simulator work; `"harness": "agy"` only for local machines
+   (Antigravity has no headless cloud mode); `"where": "cloud"` for work a cloud
+   Claude session can do. Workers (`veneer net worker`) pick up local tasks; for
+   a cloud task, start a cloud session and tell it to run
+   `veneer task claim <id>` and then follow the leaf steps.
+4. Route by model and effort too, the same way on either harness. Fields:
+   `"role"`: `plan` | `execute` | `review`; `"route"`: `{"tier": "fast" |
+   "standard" | "frontier", "effort": "low" | "medium" | "high" | "xhigh" |
+   "max"}` (or `"model"` with a concrete `"harness"`); `"escalate"`: up to 4
+   route steps, each laid over the one before, tried after a failure.
+   - Plan and review on a strong model; execute on a fast one. Roles default
+     to exactly that: plan = frontier/high, review = frontier/xhigh, execute =
+     fast/high and escalates to standard, then frontier. Plan and review tasks
+     are ungated (they change no code).
+   - A planner leaf queues its own routed subtasks plus a review task, so one
+     `{"role": "plan"}` task can stand in for this whole list when the work is
+     large and you are on a cheap model, or out of context.
+   - Use a single routed task for one-shot work (extraction, a rename, docs);
+     use plan, execute, review for multi-step coding.
+   - Spend effort where reasoning is the bottleneck (`xhigh` for concurrency,
+     security, proofs), not on mechanical edits (`low`/`medium`). Each machine
+     clamps effort to what the model supports.
+   - Cross-harness escalation is a step with a harness:
+     `"escalate": [{"tier": "standard"}, {"harness": "claude", "tier": "frontier"}]`.
+5. `veneer task wait <id> ...` returns when each task is done, failed,
+   canceled, or needs input. Answer questions with `veneer task answer <id> "<text>"`.
+6. Check each `done` result: `result.witness.clean_hash` and `commit` show the
+   gate passed on that commit, and `self_reported: false` means the worker
+   wrote the result because the leaf did not; review that work by hand.
+   `attempts` lists runs that failed and escalated; `rung` is where it ended.
+7. Record cross-task decisions with `veneer memory put repo:<owner/name> ...` so
+   later leaves inherit them.
