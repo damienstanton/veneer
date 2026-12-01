@@ -25,6 +25,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  actions: write # remove the transient release PR's CI runs
 
 concurrency:
   group: release
@@ -47,12 +48,14 @@ jobs:
           manifest-file: .release-please-manifest.json
           skip-github-release: true
 
+      # Step env is evaluated even when `if` is false, so parse the PR JSON
+      # in the script: fromJSON on the empty no-PR output fails the job.
       - name: Merge the release PR
-        if: steps.pr.outputs.pr
+        if: steps.pr.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ fromJSON(steps.pr.outputs.pr).number }}
-        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash
+          PR_JSON: ${{ steps.pr.outputs.pr }}
+        run: gh pr merge "$(jq -r .number <<<"$PR_JSON")" --repo "$GITHUB_REPOSITORY" --squash
 
       # Also recovers a release PR that was merged by hand or by an earlier
       # run that failed before tagging.
@@ -64,6 +67,34 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           skip-github-pull-request: true
+
+      # The release PR lives for about a second, but GitHub still starts a CI
+      # run for it (pending approval, as the PR's author is a bot), and that
+      # run fails once the merged branch is deleted. Cancel and delete those
+      # runs so a release leaves no red CI behind.
+      - name: Remove CI runs on the release PR branch
+        if: steps.pr.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_JSON: ${{ steps.pr.outputs.pr }}
+        run: |
+          branch=$(jq -r '.headBranchName // "release-please--branches--main--components--veneer"' <<<"$PR_JSON")
+          # Only this release's run: older runs on the reused branch name stay.
+          since=$(date -u -d '-10 minutes' +%Y-%m-%dT%H:%M:%SZ)
+          for _ in $(seq 12); do
+            runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --branch "$branch" --event pull_request \
+              --created ">=$since" --json databaseId,status --jq '.[] | "\(.databaseId) \(.status)"')
+            [ -z "$runs" ] && exit 0
+            while read -r id status; do
+              if [ "$status" = completed ]; then
+                gh run delete "$id" --repo "$GITHUB_REPOSITORY" || true
+              else
+                gh run cancel "$id" --repo "$GITHUB_REPOSITORY" || true
+              fi
+            done <<<"$runs"
+            sleep 5
+          done
+          echo "::warning::CI runs on $branch were still present after 60s"
 
   # Prebuilt binaries, so cloud sandboxes (Claude Code, Antigravity Remote
   # Agents) and Macs can install veneer without a Rust build. Names match
