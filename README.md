@@ -86,3 +86,7 @@ veneer does not prove your code correct. Oxidation checks the shadow, and keepin
 
     cargo make test         # unit, property and integration tests
     cargo make self-check   # veneer checks its own laws
+
+## License
+
+MIT. See [LICENSE](LICENSE).
