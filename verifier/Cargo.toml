@@ -3,6 +3,7 @@ name = "veneer"
 version = "1.2.0"
 edition = "2024"
 description = "Minimal CTT-grounded agentic harness verifier"
+license = "MIT"
 
 [dependencies]
 rmcp = { version = "3.5", features = ["server", "transport-io"] }
