@@ -65,7 +65,7 @@ The repository has four layers:
 
 ## Self-check
 
-`cargo make self-check` runs the built binary against `verifier skill spec README.md` (see the `self-check` task in `Makefile.toml`) — not a full-tree walk. Laws come from the committed `.veneer/config.toml`: `loc_soft=500`, `loc_hard=1000`, `loc_exclude=["docs/", "spec/", "examples/"]`. No sealed modules are declared for this repo. `.veneer/config.toml` is tracked in git, and a repo config wins over any global one, so these values are the same for every clone and CI. Everything else under `.veneer/` is gitignored (generated state lives in the global dir unless the project is switched to local mode).
+`cargo make self-check` runs the built binary against `verifier skill spec README.md` (see the `self-check` task in `Makefile.toml`) — not a full-tree walk. Laws come from the global config (or the built-in default if none): `loc_soft=500`, `loc_hard=1000`, no `loc_exclude`, no sealed modules. This repo commits no `.veneer/config.toml`; everything under `.veneer/` is gitignored (generated state lives in the global dir unless the project is switched to local mode). Every file `self-check` walks is well under the default budget, so CI (which has no global config) and local runs agree.
 
 ## Releases
 

@@ -1,7 +1,6 @@
 target/
-# Generated veneer state (local mode only); the repo config is tracked.
-.veneer/*
-!.veneer/config.toml
+# Generated veneer state (local mode only).
+.veneer/
 .DS_Store
 docs/superpowers/
 plan.md
