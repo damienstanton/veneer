@@ -6,6 +6,7 @@ use super::hlc::{Clock, now_ms};
 use super::memory::Memory;
 use super::op::{self, Body, MemKind, Op};
 use super::tasks::{self, Status, TaskState};
+use super::timeline::{self, Frontier};
 use crate::net::envelope::{HarnessPref, Task, TaskResult};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,14 @@ pub struct Snapshot {
     pub memory: Memory,
     /// Unreadable lines, orphan ops: reported, never fatal.
     pub problems: Vec<String>,
+}
+
+impl Snapshot {
+    /// Fold ops (in stamp order) into tasks and memory.
+    pub fn fold(ops: &[Op]) -> Snapshot {
+        let (tasks, problems) = tasks::fold(ops);
+        Snapshot { tasks, memory: Memory::fold(ops), problems }
+    }
 }
 
 /// What a machine can run, for deciding which queued tasks it may claim.
@@ -84,10 +93,31 @@ impl Replica {
 
     pub fn snapshot(&self) -> Result<Snapshot, NetError> {
         let loaded = op::load(&self.root)?;
-        let (tasks, orphans) = tasks::fold(&loaded.ops);
-        let mut problems = loaded.problems;
-        problems.extend(orphans);
-        Ok(Snapshot { tasks, memory: Memory::fold(&loaded.ops), problems })
+        let mut snap = Snapshot::fold(&loaded.ops);
+        snap.problems.splice(0..0, loaded.problems);
+        Ok(snap)
+    }
+
+    /// Every op this replica holds, in stamp order.
+    pub fn ops(&self) -> Result<Vec<Op>, NetError> {
+        Ok(op::load(&self.root)?.ops)
+    }
+
+    /// The state the op set admitted by `frontier` folds to: an immutable
+    /// window, whatever has arrived since.
+    pub fn snapshot_at(&self, frontier: &Frontier) -> Result<Snapshot, NetError> {
+        Ok(Snapshot::fold(&timeline::cut(&self.ops()?, frontier)))
+    }
+
+    /// Attest the current window: its frontier and content digest, as an op.
+    pub fn checkpoint(&mut self, note: &str) -> Result<Op, NetError> {
+        let ops = self.ops()?;
+        let frontier = Frontier::of(&ops);
+        if frontier.is_empty() {
+            return Err(NetError::Rejected("nothing to checkpoint: the log is empty".into()));
+        }
+        let digest = timeline::digest(&ops);
+        self.emit(Body::Checkpoint { frontier, digest, note: note.into() })
     }
 
     pub fn task(&self, id: &str) -> Result<TaskState, NetError> {

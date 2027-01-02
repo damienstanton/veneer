@@ -21,7 +21,7 @@ The store is an operation-based CRDT persisted as append-only logs.
 - **Ops.** One JSON object per line: `at` (a stamp) plus a tagged body
   (`op`): `task_create`, `task_claim`, `task_heartbeat`, `task_progress`,
   `task_ask`, `task_answer`, `task_complete`, `task_cancel`, `mem_put`,
-  `mem_del`.
+  `mem_del`, `checkpoint`.
 - **Stamps.** Hybrid logical clock `(wall_ms, counter, replica)`, totally
   ordered in that order. A replica observes every stamp in its own file before
   issuing one, so several processes sharing a replica name stay monotonic.
@@ -91,7 +91,8 @@ The orchestrator can re-verify by checking out `witness.commit` and comparing
 last-writer-wins map keyed by `(scope, key)`, keeping replaced values as
 history and deleted values as tombstones. Scopes: `global`,
 `repo:<owner/name>`, `task:<id>`. Kinds: `fact`, `decision`, `preference`,
-`handoff`. `recall` returns global, then repo, then task entries.
+`handoff`, and the epistemic kinds `observation`, `assumption`, `hypothesis`,
+`interpretation`, `question` (§9). `recall` returns global, then repo, then task entries.
 
 ## 5. Worker
 
@@ -179,3 +180,51 @@ what a rung needs in harness-neutral terms; each machine makes it concrete.
   resumed only in the harness that owns it. The leaf prompt lists earlier
   attempts and tells the leaf to stop after two failed verifications of the
   same problem, so the next rung starts early with a useful summary.
+
+## 9. Windows, transitions, and checkpoints
+
+The op log is the event record: appended, never rewritten. A snapshot is the
+understanding derived from a window of it. Two replicas that hold the same
+window hold the same snapshot (N1), so snapshots need no storage of their own
+to be immutable; a window is named, and content-addressed, instead.
+
+- **Frontier.** A version vector `{replica: stamp}`: the window admits each
+  replica's ops up to that stamp. Because a replica's file is append-only, a
+  frontier denotes one fixed op set. An op that arrives later from a lagging
+  replica, stamped before the frontier's newest, is outside the window rather
+  than rewriting it (a bare "everything before stamp S" is not immutable, and
+  is only ever used to *name* a frontier: `Frontier::resolve` turns `head`, a
+  wall time, a stamp, or JSON into a concrete one). Frontiers are a lattice
+  under pointwise max (`join`) and min (`meet`); `a ≤ b` when `b` admits every
+  op `a` does.
+- **Frame.** `(frontier, op count, digest)`, where the digest is FNV-1a over the
+  admitted ops' canonical lines in stamp order. Equal op sets give equal
+  digests on every replica, whatever order the ops arrived in.
+- **Timeline.** A `BTreeMap<Stamp, Entry>`: each op with the digest of the
+  window of everything stamped at or before it.
+- **Transition W → W′** (`W ≤ W′`). The ops in `W′ \ W` in stamp order. Adding
+  them one at a time grows each replica's prefix, so every intermediate state
+  is itself a window. Each step reports the op and its effect (tasks whose
+  status, rung, or notes changed; memory put, replaced, or deleted; graph
+  nodes and edges gained or lost); `net` is the same change taken in one jump,
+  and `by_replica` counts each replica's contribution, the fused observations
+  of many sessions in one total order. A window larger than the step budget
+  keeps `net` and drops `steps` (`truncated`). Task statuses in a window are
+  read at its horizon, the newest wall time it admits, so a lease never lapses
+  because the reader's clock moved.
+- **State graph.** Nodes `task:<id>`, `mem:<scope>/<key>`, `replica:<name>`,
+  `repo:<owner/name>`; edges `depends_on`, `in_repo`, `created_by`, `held_by`
+  (running holder), `written_by`, and `about` (a memory entry scoped to a task
+  or repo). Derived from a snapshot, so it exists at every window.
+- **Epistemic kinds.** `observation`, `assumption`, `hypothesis`,
+  `interpretation` and `question` join the four memory kinds. A replaced value
+  stays in the entry's history and a deleted one in its tombstone, so
+  superseded knowledge is marked and never lost.
+- **Checkpoint.** `checkpoint(frontier, digest, note)` attests that a window
+  digests as claimed. It changes no state. `verify` re-derives each digest from
+  the ops held: `ok` (held and matching), `mismatch` (held, digest differs: an
+  op was altered or the fold diverged), `pending` (ops the frontier names have
+  not arrived).
+
+CLI: `veneer net history | diff --from <cut> [--to <cut>] | graph [--at <cut>] |
+checkpoint [note] | verify`.

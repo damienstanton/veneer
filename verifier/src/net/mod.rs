@@ -19,6 +19,7 @@ pub mod remote;
 pub mod replica;
 pub mod route;
 pub mod sync;
+pub mod timeline;
 pub mod tasks;
 pub mod witness;
 pub mod worker;

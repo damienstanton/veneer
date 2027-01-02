@@ -29,6 +29,13 @@ impl Stamp {
     pub fn text(&self) -> String {
         format!("{:013}.{:04}@{}", self.wall_ms, self.counter, self.replica)
     }
+
+    /// Inverse of [`Stamp::text`].
+    pub fn parse(text: &str) -> Option<Stamp> {
+        let (clock, replica) = text.split_once('@')?;
+        let (wall, counter) = clock.split_once('.')?;
+        Some(Stamp { wall_ms: wall.parse().ok()?, counter: counter.parse().ok()?, replica: replica.to_string() })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +107,13 @@ mod tests {
         a.observe(&remote);
         let local = a.tick(10);
         assert!(local > remote);
+    }
+
+    #[test]
+    fn stamp_text_round_trips() {
+        let s = Stamp { wall_ms: 1_234, counter: 7, replica: "cloud-1".into() };
+        assert_eq!(Stamp::parse(&s.text()), Some(s));
+        assert_eq!(Stamp::parse("nope"), None);
     }
 
     #[test]
