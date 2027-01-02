@@ -16,6 +16,11 @@ pub const USAGE: &str = "\
   veneer net sync | status | worker [--once]
       cloud sandboxes: detected (Claude Code) or VENEER_CLOUD=<kind>; replica
       named <kind>-<session>; with VENEER_NET_HUB set no config file is needed
+  veneer net history [--last N]             # the timeline: each op with the digest of the window it closes
+  veneer net diff --from <cut> [--to <cut>] [--steps N]   # transition W -> W': per-op steps and the net change
+  veneer net graph [--at <cut>]             # tasks, memory, replicas, repos and their links at a window
+  veneer net checkpoint [note] | verify     # attest the window's digest; re-derive every attestation
+      a cut is head, a wall time in ms, a stamp, or a frontier as JSON
   veneer task new <envelope.json | ->      # orchestrator: queue a task
   veneer task list [--all] | show [<id>] | wait <id>... [--timeout <secs>]
   veneer task answer <id> <text> | cancel <id> <reason>
@@ -25,7 +30,7 @@ pub const USAGE: &str = "\
                        [--check '<criterion>=pass|fail' ...] [--session <id>] [--fatal]
       a non-fatal failed result re-queues the task one rung up its escalation
       ladder (stronger model or more effort); --fatal fails it outright
-  veneer memory put <scope> <key> <fact|decision|preference|handoff> <value>
+  veneer memory put <scope> <key> <fact|decision|preference|handoff|observation|assumption|hypothesis|interpretation|question> <value>
   veneer memory get <scope> <key> | del <scope> <key>
   veneer memory recall [--repo <owner/name>] [--task <id>] [--kind <k>] [--prefix <p>]
 ";

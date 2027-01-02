@@ -4,6 +4,7 @@
 
 use super::error::{NetError, fnv64};
 use super::hlc::Stamp;
+use super::timeline::Frontier;
 use crate::net::envelope::{Task, TaskResult};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -16,6 +17,21 @@ pub enum MemKind {
     Decision,
     Preference,
     Handoff,
+    /// Something seen but not yet interpreted.
+    Observation,
+    /// Taken as true without evidence; revisit when it matters.
+    Assumption,
+    /// A claim under test.
+    Hypothesis,
+    /// What a set of observations is taken to mean.
+    Interpretation,
+    /// Something not yet known.
+    Question,
+}
+
+impl MemKind {
+    pub const ALL: [&'static str; 9] =
+        ["fact", "decision", "preference", "handoff", "observation", "assumption", "hypothesis", "interpretation", "question"];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,6 +57,45 @@ pub enum Body {
     TaskCancel { id: String, reason: String },
     MemPut { scope: String, key: String, kind: MemKind, value: String },
     MemDel { scope: String, key: String },
+    /// An attestation: the op set admitted by `frontier` folds to `digest`.
+    /// It changes no state; replicas use it to check they converged on the
+    /// same window (`spec/net.md` §9).
+    Checkpoint { frontier: Frontier, digest: String, note: String },
+}
+
+impl Body {
+    /// The wire tag, for reports.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Body::TaskCreate { .. } => "task_create",
+            Body::TaskClaim { .. } => "task_claim",
+            Body::TaskHeartbeat { .. } => "task_heartbeat",
+            Body::TaskProgress { .. } => "task_progress",
+            Body::TaskAsk { .. } => "task_ask",
+            Body::TaskAnswer { .. } => "task_answer",
+            Body::TaskComplete { .. } => "task_complete",
+            Body::TaskCancel { .. } => "task_cancel",
+            Body::MemPut { .. } => "mem_put",
+            Body::MemDel { .. } => "mem_del",
+            Body::Checkpoint { .. } => "checkpoint",
+        }
+    }
+
+    /// What the op is about: a task id, or `scope/key` for memory.
+    pub fn subject(&self) -> Option<String> {
+        match self {
+            Body::TaskCreate { id, .. }
+            | Body::TaskClaim { id, .. }
+            | Body::TaskHeartbeat { id, .. }
+            | Body::TaskProgress { id, .. }
+            | Body::TaskAsk { id, .. }
+            | Body::TaskAnswer { id, .. }
+            | Body::TaskComplete { id, .. }
+            | Body::TaskCancel { id, .. } => Some(id.clone()),
+            Body::MemPut { scope, key, .. } | Body::MemDel { scope, key } => Some(format!("{scope}/{key}")),
+            Body::Checkpoint { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

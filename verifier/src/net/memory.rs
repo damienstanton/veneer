@@ -84,6 +84,11 @@ impl Memory {
             .collect()
     }
 
+    /// Every live entry in `(scope, key)` order.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.live.values()
+    }
+
     pub fn len(&self) -> usize {
         self.live.len()
     }

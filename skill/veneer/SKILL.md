@@ -296,3 +296,14 @@ token.
    `attempts` lists runs that failed and escalated; `rung` is where it ended.
 7. Record cross-task decisions with `veneer memory put repo:<owner/name> ...` so
    later leaves inherit them.
+8. Memory kinds beyond `fact|decision|preference|handoff`: `observation`,
+   `assumption`, `hypothesis`, `interpretation`, `question`. Use them to keep
+   what is known apart from what is guessed; a replaced value stays in history.
+9. To see how the network changed while you were away: `veneer net history`
+   (each op with the digest of the window it closes), `veneer net diff --from
+   <cut> [--to <cut>]` (per-op steps from one window to another, and the net
+   change), `veneer net graph [--at <cut>]` (tasks, memory, replicas, repos and
+   their links). A cut is `head`, a wall time in ms, a stamp, or a frontier as
+   JSON. `veneer net checkpoint "<note>"` attests the current window;
+   `veneer net verify` re-derives every attestation (`ok`, `mismatch`, or
+   `pending` until the ops it names arrive).

@@ -236,7 +236,7 @@ impl TaskState {
                 None
             }
             Body::TaskCreate { .. } => Some("duplicate create".into()),
-            Body::MemPut { .. } | Body::MemDel { .. } => None,
+            Body::MemPut { .. } | Body::MemDel { .. } | Body::Checkpoint { .. } => None,
         };
         if let Some(why) = denial {
             self.ignored.push(format!("{}: {why}", op.at.text()));
@@ -254,7 +254,7 @@ fn target(body: &Body) -> Option<&str> {
         | Body::TaskAnswer { id, .. }
         | Body::TaskComplete { id, .. }
         | Body::TaskCancel { id, .. } => Some(id),
-        Body::MemPut { .. } | Body::MemDel { .. } => None,
+        Body::MemPut { .. } | Body::MemDel { .. } | Body::Checkpoint { .. } => None,
     }
 }
 

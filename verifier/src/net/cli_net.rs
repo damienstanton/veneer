@@ -36,6 +36,7 @@ pub fn cmd_net(args: &[String]) -> i32 {
             Ok(v) => print(v),
             Err(e) => fail(e),
         },
+        Some("history") | Some("diff") | Some("graph") | Some("verify") | Some("checkpoint") => window(args),
         Some("worker") => match Hub::load() {
             Ok(mut h) => match super::worker::run(&mut h, rest.iter().any(|a| a == "--once")) {
                 Ok(()) => 0,
@@ -81,13 +82,8 @@ fn init(rest: &[String]) -> i32 {
 }
 
 fn kind(s: &str) -> Result<MemKind, NetError> {
-    match s {
-        "fact" => Ok(MemKind::Fact),
-        "decision" => Ok(MemKind::Decision),
-        "preference" => Ok(MemKind::Preference),
-        "handoff" => Ok(MemKind::Handoff),
-        _ => Err(NetError::Invalid(format!("kind {s:?}: use fact|decision|preference|handoff"))),
-    }
+    serde_json::from_value(json!(s))
+        .map_err(|_| NetError::Invalid(format!("kind {s:?}: use {}", MemKind::ALL.join("|"))))
 }
 
 pub fn cmd_memory(at: &Layout, args: &[String]) -> i32 {
@@ -136,4 +132,49 @@ fn recall(hub: &Hub, at: &Layout, rest: &[String]) -> Result<serde_json::Value, 
         .map(entry_json)
         .collect();
     Ok(json!({"repo": repo, "task": task, "entries": entries}))
+}
+
+/// `veneer net history|diff|graph|verify|checkpoint`: temporal windows over the
+/// op log (`spec/net.md` §9).
+fn window(args: &[String]) -> i32 {
+    use super::timeline::{self as tl, Frontier};
+    let rest = args.get(1..).unwrap_or(&[]);
+    let num = |name: &str, default: usize| flag(rest, name).and_then(|v| v.parse().ok()).unwrap_or(default);
+    let run = || -> Result<serde_json::Value, NetError> {
+        let mut hub = Hub::load()?;
+        let ops = hub.replica.ops()?;
+        match args.first().map(String::as_str) {
+            Some("history") => {
+                let entries: Vec<_> = tl::timeline(&ops, num("--last", 20))
+                    .into_iter()
+                    .map(|(at, e)| json!({"at": at.text(), "op": e.op, "subject": e.subject, "ops": e.ops, "digest": e.digest}))
+                    .collect();
+                Ok(json!({"head": tl::frame(&ops, &Frontier::of(&ops)), "timeline": entries}))
+            }
+            Some("diff") => {
+                let from = Frontier::resolve(&ops, flag(rest, "--from").ok_or_else(|| NetError::Invalid("--from <cut> is required".into()))?)?;
+                let to = Frontier::resolve(&ops, flag(rest, "--to").unwrap_or("head"))?;
+                to_json(tl::transition(&ops, &from, &to, num("--steps", 200))?)
+            }
+            Some("graph") => {
+                let f = Frontier::resolve(&ops, flag(rest, "--at").unwrap_or("head"))?;
+                let snap = hub.replica.snapshot_at(&f)?;
+                Ok(json!({"frame": tl::frame(&ops, &f), "graph": to_json(tl::graph(&snap, f.horizon()))?}))
+            }
+            Some("verify") => Ok(json!({"checkpoints": tl::verify(&ops)})),
+            _ => {
+                let note = rest.join(" ");
+                let op = hub.write(|r| r.checkpoint(&note))?;
+                Ok(json!({"at": op.at.text(), "body": to_json(&op.body)?}))
+            }
+        }
+    };
+    match run() {
+        Ok(v) => print(v),
+        Err(e) => fail(e),
+    }
+}
+
+fn to_json<T: serde::Serialize>(v: T) -> Result<serde_json::Value, NetError> {
+    serde_json::to_value(v).map_err(|e| NetError::Invalid(e.to_string()))
 }
